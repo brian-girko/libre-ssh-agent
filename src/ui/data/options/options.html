@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Libre SSH Agent settings</title>
+  <link rel="stylesheet" href="../../theme.css">
+  <link rel="stylesheet" href="options.css">
+  <script type="module" src="options.js"></script>
+</head>
+<body>
+  <main class="options-shell">
+    <header class="options-header">
+      <img src="../icons/icon-48.png" srcset="../icons/icon-48.png 1x, ../icons/icon-48@2x.png 2x" width="48" height="48" alt="">
+      <div>
+        <p class="eyebrow">Libre SSH Agent</p>
+        <h1>Settings</h1>
+        <p class="subtitle" id="options-subtitle">Loading settings…</p>
+      </div>
+    </header>
+
+    <p class="visually-hidden" id="live-status" role="status" aria-live="polite"></p>
+    <div id="load-error" class="banner" role="alert" hidden></div>
+
+    <section class="card" aria-labelledby="vault-security-heading">
+      <h2 id="vault-security-heading">Vault security</h2>
+      <p class="lede">Choose when the vault locks and asks for your master password again. The master password itself is never stored.</p>
+
+      <form id="auto-lock-form" novalidate aria-labelledby="vault-security-heading">
+        <label class="toggle-row">
+          <input type="checkbox" id="setting-auto-lock" name="autoLockEnabled" aria-describedby="auto-lock-hint">
+          <span>
+            <span class="toggle-title">Auto-lock after 15 minutes without signing activity</span>
+            <span class="hint" id="auto-lock-hint">When off, the vault stays unlocked until you click Lock or close Chrome. Locking the operating system does not lock the vault.</span>
+          </span>
+        </label>
+
+        <p class="form-error" id="auto-lock-error" role="alert" hidden></p>
+        <div class="button-row">
+          <button type="submit" class="btn btn-primary" id="auto-lock-save">Save security settings</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="ssh-agent-path-heading">
+      <h2 id="ssh-agent-path-heading">SSH agent socket</h2>
+      <p class="lede">Each browser profile gets its own generated socket path so multiple profiles can run this agent side by side. Copy this path into <code>SSH_AUTH_SOCK</code> or your SSH config.</p>
+
+      <dl class="settings-details">
+        <div>
+          <dt>Active path</dt>
+          <dd><code id="ssh-agent-active-path">—</code></dd>
+        </div>
+        <div>
+          <dt>Agent status</dt>
+          <dd id="ssh-agent-path-status">—</dd>
+        </div>
+      </dl>
+
+      <form id="ssh-agent-path-form" novalidate aria-labelledby="ssh-agent-path-heading">
+        <div class="field">
+          <label for="ssh-agent-socket-path">Configured socket path</label>
+          <input id="ssh-agent-socket-path" name="socketPath" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="ssh-agent-socket-path-hint">
+          <p class="hint" id="ssh-agent-socket-path-hint">Absolute path on this computer, including the socket file name. Saving a new path restarts the agent. This value is local to this browser profile and is not included in backups.</p>
+        </div>
+        <p class="form-error" id="ssh-agent-path-error" role="alert" hidden></p>
+        <div class="button-row">
+          <button type="submit" class="btn btn-primary" id="ssh-agent-path-save">Save path</button>
+          <button type="button" class="btn" id="ssh-agent-path-generate">Generate new path</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="keepass-heading">
+      <h2 id="keepass-heading">KeePassHelper</h2>
+      <p class="lede">When KeePassHelper is installed, this extension can offer a fill icon inside the password field for the vault master password and password-protected SSH keys.</p>
+
+      <dl class="settings-details">
+        <div>
+          <dt>Detected browser</dt>
+          <dd id="detected-browser">—</dd>
+        </div>
+        <div>
+          <dt>Browser default ID</dt>
+          <dd><code id="default-keepass-id">—</code></dd>
+        </div>
+        <div>
+          <dt>Effective ID</dt>
+          <dd><code id="effective-keepass-id">—</code></dd>
+        </div>
+      </dl>
+
+      <form id="keepass-form" novalidate>
+        <div class="field">
+          <label for="custom-keepass-id">Custom extension ID <span class="optional">(optional)</span></label>
+          <input id="custom-keepass-id" name="extensionId" type="text" maxlength="128" autocomplete="off" spellcheck="false" aria-describedby="custom-keepass-hint">
+          <p class="hint" id="custom-keepass-hint">Leave blank to use the default for this browser. Enter a Chromium extension ID (32 letters a–p) or a Firefox add-on ID such as <code>{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}</code> when KeePassHelper is installed from another store or as an unpacked build.</p>
+        </div>
+        <p class="form-error" id="keepass-error" role="alert" hidden></p>
+        <div class="button-row">
+          <button type="submit" class="btn btn-primary" id="keepass-save">Save KeePassHelper ID</button>
+          <button type="button" class="btn" id="keepass-reset">Use browser default</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="agent-settings-heading">
+      <h2 id="agent-settings-heading">Agent and destinations</h2>
+      <p class="lede">These settings are stored locally and can be changed without unlocking your SSH keys.</p>
+
+      <p class="notice" id="agent-settings-locked">Create a vault in the side panel to configure agent and destination settings.</p>
+
+      <form id="agent-settings-form" novalidate hidden>
+        <label class="toggle-row">
+          <input type="checkbox" id="setting-confirm">
+          <span>
+            <span class="toggle-title">Ask before sending keys</span>
+            <span class="hint">Show the key picker for every verified destination. When this is off, remembered destinations advertise their keys without a prompt; new and unidentified clients still ask once.</span>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="setting-forwarding">
+          <span>
+            <span class="toggle-title">Allow forwarded agent connections</span>
+            <span class="hint">Forwarded connections are controlled by a server at the far end of an SSH chain, not by you. Leaving this off sends them no keys.</span>
+          </span>
+        </label>
+
+        <div class="field">
+          <label for="setting-unbound">Clients with no destination</label>
+          <select id="setting-unbound">
+            <option value="ask">Ask me which keys to offer</option>
+            <option value="offer-all">Offer all keys without asking</option>
+            <option value="none">Offer no keys</option>
+          </select>
+          <p class="hint">Applies to <code>ssh-add</code>, non-OpenSSH clients, and connections where the host key signature could not be verified. Asking opens the picker with every unlocked key and offers nothing until you choose; offering all keys skips the picker but still confirms each signature.</p>
+        </div>
+
+        <p class="form-error" id="agent-settings-error" role="alert" hidden></p>
+        <div class="button-row">
+          <button type="submit" class="btn btn-primary" id="agent-settings-save">Save agent settings</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="destinations-heading">
+      <div class="section-head">
+        <h2 id="destinations-heading">Destinations</h2>
+        <span id="destination-count" class="badge">0 remembered</span>
+      </div>
+      <p class="lede">When a client completes a key exchange through the agent, the agent can show you which keys to offer that server. Remembered destinations preselect their keys next time. Change selection behavior above.</p>
+
+      <p class="form-error" id="destinations-error" role="alert" hidden></p>
+      <p id="destinations-empty" class="empty">No remembered destinations yet. Pick keys in the destination prompt and tick “Remember this selection” to add one.</p>
+      <ul class="destination-list" id="destinations-list"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="backup-heading">
+      <h2 id="backup-heading">Backup and restore</h2>
+      <p class="lede">Export an encrypted copy of your vault, destination mappings, agent settings, auto-lock setting, and KeePassHelper ID. The backup is encrypted with your vault master password at the time of export.</p>
+
+      <p class="notice" id="backup-unavailable" hidden>Create a vault in the side panel to export a backup.</p>
+      <p class="form-error" id="backup-error" role="alert" hidden></p>
+      <p class="form-success" id="backup-status" hidden></p>
+      <div class="button-row">
+        <button type="button" class="btn btn-primary" id="backup-export-open" disabled>Export backup</button>
+        <button type="button" class="btn" id="backup-import-open" disabled>Import backup</button>
+      </div>
+      <p class="hint backup-hint" id="backup-hint">Restoring a backup replaces all current extension data. The restored vault stays locked until you unlock it with its master password.</p>
+      <input type="file" id="backup-file" accept=".json,application/json" hidden>
+    </section>
+
+    <footer class="options-footer">
+      <p>Need the side panel? Click the Libre SSH Agent toolbar button.</p>
+      <p class="muted" id="version-line"></p>
+    </footer>
+  </main>
+
+  <dialog id="host-dialog" aria-labelledby="host-dialog-title">
+    <form id="host-form" class="dialog-body" novalidate>
+      <h2 id="host-dialog-title">Name this destination</h2>
+      <p class="hint" id="host-dialog-fingerprint"></p>
+      <div class="field">
+        <label for="host-label-input">Label</label>
+        <input id="host-label-input" name="label" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Production web server">
+      </div>
+      <p class="form-error" id="host-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="host-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="host-submit">Save label</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="export-dialog" aria-labelledby="export-dialog-title">
+    <form id="export-form" class="dialog-body" novalidate>
+      <h1 id="export-dialog-title">Export encrypted backup</h1>
+      <p class="hint" id="export-dialog-hint">Enter your current master password. It encrypts the backup file and is not stored.</p>
+      <div class="field">
+        <label for="export-password">Master password</label>
+        <input id="export-password" name="password" type="password" autocomplete="current-password" maxlength="1024" required aria-describedby="export-dialog-hint export-error">
+        <p class="form-error" id="export-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="export-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="export-submit">Export backup</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="import-dialog" aria-labelledby="import-dialog-title">
+    <form id="import-form" class="dialog-body" novalidate>
+      <h1 id="import-dialog-title">Restore encrypted backup</h1>
+      <p class="hint" id="import-file-summary">Selected file: <code id="import-file-name"></code></p>
+      <p class="notice" id="import-warning">Restoring this backup replaces all current keys, destination mappings, agent settings, auto-lock setting, and KeePassHelper settings. Pending approval prompts will be cancelled, and the restored vault stays locked.</p>
+      <div class="field">
+        <label for="import-password">Backup password</label>
+        <input id="import-password" name="password" type="password" autocomplete="off" maxlength="1024" required aria-describedby="import-password-hint import-error">
+        <p class="hint" id="import-password-hint">Enter the master password that applied when this backup was exported.</p>
+        <p class="form-error" id="import-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="import-cancel" autofocus>Cancel</button>
+        <button type="submit" class="btn btn-danger" id="import-submit">Restore backup</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

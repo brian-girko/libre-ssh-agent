@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Allow signing with this key?</title>
+  <link rel="stylesheet" href="../../theme.css">
+  <link rel="stylesheet" href="confirm.css">
+  <script type="module" src="confirm.js"></script>
+</head>
+<body>
+  <dialog id="confirm-dialog" aria-label="SSH signing request">
+    <div class="confirm-shell">
+      <div id="confirm-loading" class="confirm-state" role="status">
+        <p class="eyebrow">Libre SSH Agent</p>
+        <h1>Loading signing request…</h1>
+      </div>
+
+      <div id="confirm-expired" class="confirm-state" hidden>
+        <p class="eyebrow">Libre SSH Agent</p>
+        <h1 id="expired-title">No pending request</h1>
+        <p id="expired-message">This signing request was already handled, expired, or cancelled. You can close this window.</p>
+        <button type="button" class="btn btn-primary" id="close-button">Close window</button>
+      </div>
+
+      <div id="confirm-active" hidden>
+        <div class="confirm-content">
+          <span class="badge badge-offline" id="queue-label" hidden></span>
+
+          <section class="request-details" aria-labelledby="request-details-title">
+            <h2 class="request-details-title" id="request-details-title">Only allow this if you started the action.</h2>
+            <dl class="request-details-list">
+              <div class="detail-row">
+                <dt>Key</dt>
+                <dd id="key-name" class="detail-strong"></dd>
+              </div>
+              <div class="detail-row">
+                <dt>Fingerprint</dt>
+                <dd><code id="key-fingerprint" class="fingerprint"></code></dd>
+              </div>
+              <div class="detail-row">
+                <dt>Signature type</dt>
+                <dd><code id="sig-algorithm"></code></dd>
+              </div>
+              <div class="detail-row" id="host-row" hidden>
+                <dt>Destination</dt>
+                <dd>
+                  <span id="host-label" class="detail-strong"></span>
+                  <code id="host-fingerprint" class="fingerprint"></code>
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          <p class="notice notice-error" id="forwarding-notice" hidden>This request arrived over a forwarded agent connection and the destination is controlled by a server, not by you.</p>
+
+          <div class="field" id="key-password-field" hidden>
+            <label for="key-password">Key password</label>
+            <div class="password-input">
+              <input id="key-password" name="keyPassword" type="password" maxlength="1024" autocomplete="off" aria-describedby="key-password-hint">
+              <button type="button" class="password-input-action" id="key-password-read" title="Fill from KeePassHelper" aria-label="Fill from KeePassHelper" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="M10.8 12.2 20 3m-4 4 2.5 2.5M13 10l2.5 2.5"></path></svg></button>
+            </div>
+            <p class="hint" id="key-password-hint">This key is password-protected. Its password is used only to sign this request and is never stored. The button fills it from KeePassHelper; it does not approve the request.</p>
+            <p class="form-error" id="key-password-read-error" role="alert" hidden></p>
+          </div>
+        </div>
+
+        <footer class="confirm-footer">
+          <p class="confirm-expiry">Expires in <span id="expiry-countdown">60</span> seconds. Ignoring this prompt denies the request.</p>
+
+          <p class="form-error" id="decision-error" role="alert" hidden></p>
+
+          <div class="confirm-actions">
+            <button type="button" class="btn" id="reject-button" autofocus>Reject</button>
+            <button type="button" class="btn btn-primary" id="allow-once-button">Allow once</button>
+            <button type="button" class="btn btn-session" id="allow-session-button" aria-describedby="session-hint" title="Skip further prompts for this key until you lock the vault, revoke the grant, or restart Chrome.">Allow this key for this session</button>
+          </div>
+          <p class="visually-hidden" id="session-hint">“Allow this key for this session” skips further prompts for any local application using this key until you lock the vault, revoke the grant, or restart Chrome. Native-client cannot tie the grant to a specific app.</p>
+          <p class="visually-hidden" id="confirm-live" role="status" aria-live="polite"></p>
+        </footer>
+      </div>
+    </div>
+  </dialog>
+
+</body>
+</html>

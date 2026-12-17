@@ -1,0 +1,30 @@
+{
+  "name": "libre-ssh-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A Chrome SSH agent backed by native-client with per-key master-password encryption and per-request approval.",
+  "scripts": {
+    "fetch-native-client": "node scripts/fetch-native-client.mjs",
+    "build": "node scripts/build-icons.mjs && node scripts/embed-agent.mjs && node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/embed-agent.mjs && node --import tsx --test tests/*.test.ts",
+    "setup": "node scripts/setup.mjs",
+    "uninstall": "node scripts/uninstall.mjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/chrome": "^0.1.28",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.27.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "bcrypt-pbkdf": "^1.0.2",
+    "hash-wasm": "^4.13.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

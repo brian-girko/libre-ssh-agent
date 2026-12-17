@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Libre SSH Agent</title>
+  <link rel="stylesheet" href="../../theme.css">
+  <link rel="stylesheet" href="sidepanel.css">
+  <script type="module" src="sidepanel.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <img src="../icons/icon-32.png" srcset="../icons/icon-32.png 1x, ../icons/icon-32@2x.png 2x" width="32" height="32" alt="">
+      <div class="brand-copy">
+        <h1>Libre SSH Agent</h1>
+        <p class="subtitle" id="header-status">Starting…</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="btn btn-small" id="settings-button">Settings</button>
+      <button type="button" class="btn btn-small" id="lock-button" hidden>Lock</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <p class="visually-hidden" id="live-status" role="status" aria-live="polite"></p>
+
+    <div id="vault-error-banner" class="banner" role="alert" hidden></div>
+
+    <section id="screen-none" aria-labelledby="setup-heading" hidden>
+      <div class="card">
+        <h2 id="setup-heading">Protect your SSH keys</h2>
+        <p class="lede">Your SSH private keys are encrypted with a master password and stored only in this browser profile. The extension worker decrypts them only while unlocked.</p>
+        <p class="notice">There is no password recovery. If you forget the master password, your private keys cannot be recovered.</p>
+        <form id="create-form" novalidate>
+          <div class="field">
+            <label for="create-password">Master password</label>
+            <p class="hint" id="create-password-hint">Use a unique passphrase of at least 8 characters.</p>
+            <div class="password-input">
+              <input id="create-password" name="password" type="password" required minlength="8" autocomplete="new-password" aria-describedby="create-password-hint">
+              <button type="button" class="password-input-action" id="create-keepass-read" title="Fill from KeePassHelper" aria-label="Fill from KeePassHelper" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="M10.8 12.2 20 3m-4 4 2.5 2.5M13 10l2.5 2.5"></path></svg></button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="create-confirm">Confirm master password</label>
+            <input id="create-confirm" name="confirm" type="password" required autocomplete="new-password">
+          </div>
+          <p class="form-error" id="create-keepass-error" role="alert" hidden></p>
+          <p class="form-error" id="create-error" role="alert" hidden></p>
+          <button type="submit" class="btn btn-primary btn-block" id="create-submit">Create vault</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="screen-locked" aria-labelledby="unlock-heading" hidden>
+      <div class="card">
+        <div id="locked-unlock-view">
+          <h2 id="unlock-heading">Unlock your vault</h2>
+          <p class="lede">Keys are unavailable to the SSH agent until you unlock the vault.</p>
+          <p class="form-success" id="unlock-success" role="status" hidden></p>
+          <form id="unlock-form" novalidate>
+            <div class="field">
+              <label for="unlock-password">Master password</label>
+              <div class="password-input">
+                <input id="unlock-password" name="password" type="password" required autocomplete="current-password">
+                <button type="button" class="password-input-action" id="unlock-keepass-read" title="Fill from KeePassHelper" aria-label="Fill from KeePassHelper" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="M10.8 12.2 20 3m-4 4 2.5 2.5M13 10l2.5 2.5"></path></svg></button>
+              </div>
+            </div>
+            <p class="form-error" id="unlock-keepass-error" role="alert" hidden></p>
+            <p class="form-error" id="unlock-error" role="alert" hidden></p>
+            <button type="submit" class="btn btn-primary btn-block" id="unlock-submit">Unlock vault</button>
+          </form>
+          <button type="button" class="btn btn-quiet btn-block locked-switch" id="change-password-open">Change master password</button>
+        </div>
+
+        <div id="locked-change-view" hidden>
+          <h2 id="change-password-heading">Change master password</h2>
+          <p class="lede">Confirm your current master password and choose a new one. The vault stays locked.</p>
+          <form id="change-password-form" novalidate>
+            <div class="field">
+              <label for="change-password-current">Current master password</label>
+              <input id="change-password-current" name="currentPassword" type="password" required autocomplete="current-password">
+            </div>
+            <div class="field">
+              <label for="change-password-new">New master password</label>
+              <p class="hint" id="change-password-hint">Use at least 8 characters.</p>
+              <input id="change-password-new" name="newPassword" type="password" required minlength="8" autocomplete="new-password" aria-describedby="change-password-hint">
+            </div>
+            <div class="field">
+              <label for="change-password-confirm">Confirm new master password</label>
+              <input id="change-password-confirm" name="confirmPassword" type="password" required minlength="8" autocomplete="new-password">
+            </div>
+            <p class="form-error" id="change-password-error" role="alert" hidden></p>
+            <div class="stacked-actions">
+              <button type="submit" class="btn btn-primary btn-block" id="change-password-submit">Change master password</button>
+              <button type="button" class="btn btn-quiet btn-block" id="change-password-cancel">Cancel</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section id="screen-unlocked" aria-labelledby="unlocked-heading" hidden>
+      <h2 id="unlocked-heading" class="visually-hidden">Unlocked vault</h2>
+
+      <details class="card agent-card">
+        <summary class="agent-toggle" id="agent-toggle">
+          <span class="agent-title">Agent</span>
+          <span id="agent-badge" class="badge">Starting</span>
+        </summary>
+        <p id="agent-summary" class="lede">Checking the native agent…</p>
+
+        <div id="agent-online" hidden>
+          <p class="hint">Point SSH and Git at this socket. Apps started before setting <code>SSH_AUTH_SOCK</code> must be restarted.</p>
+          <div class="code-row"><code id="agent-socket-path"></code></div>
+          <div class="button-row">
+            <button type="button" class="btn btn-primary" id="copy-env-button">Copy export command</button>
+          </div>
+
+          <div class="agent-alternative">
+            <h3>Use per host without changing SSH_AUTH_SOCK</h3>
+            <p class="hint">Add this to <code>~/.ssh/config</code> for the hosts that should use this agent. Other hosts keep using your default ssh-agent. Replace <code>github.com</code> with the host you want, remove any other <code>IdentityFile</code> lines for it, and place this block before catch-all <code>Host *</code> entries. <code>IdentityFile none</code> ignores local <code>~/.ssh</code> keys for that host.</p>
+            <pre class="config-snippet"><code id="identity-agent-snippet"></code></pre>
+            <div class="button-row">
+              <button type="button" class="btn" id="copy-identity-agent-button">Copy ~/.ssh/config snippet</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="agent-offline" hidden>
+          <p id="agent-error" class="notice notice-error"></p>
+          <details class="help">
+            <summary>Setup help</summary>
+            <p>If this is a fresh checkout, build the extension and install the stock native-client host for this extension ID from the project directory:</p>
+            <pre><code>npm install
+npm run build
+npm run setup</code></pre>
+            <p>Then connect <code>SSH_AUTH_SOCK</code> to the socket path shown here. Chrome must stay running while you use the agent.</p>
+          </details>
+          <div class="button-row">
+            <button type="button" class="btn" id="reconnect-button">Reconnect</button>
+          </div>
+        </div>
+      </details>
+
+      <section class="card" id="grants-card" aria-labelledby="grants-heading" hidden>
+        <div class="section-head">
+          <h2 id="grants-heading">Session grants</h2>
+          <button type="button" class="btn btn-small" id="revoke-grants-button">Revoke all</button>
+        </div>
+        <p class="hint">These keys can sign without prompting for <strong>any local application</strong> until you lock, revoke, or restart Chrome. Native-client does not expose a trustworthy requesting-app identity, so a session grant is scoped to the key only.</p>
+        <ul class="grants-list" id="grants-list"></ul>
+      </section>
+
+      <section class="card keys-card" aria-labelledby="keys-heading">
+        <div class="section-head">
+          <h2 id="keys-heading">Keys</h2>
+          <span id="key-count" class="badge">0 keys</span>
+        </div>
+        <p id="keys-empty" class="empty">No keys yet. Generate a new key or import an existing OpenSSH private key below.</p>
+        <ul class="key-list" id="keys-list"></ul>
+      </section>
+
+      <section class="card add-key-card" aria-labelledby="add-heading">
+        <div class="add-key-row">
+          <h2 id="add-heading" class="add-key-title">Add a Key</h2>
+          <div class="add-key-tabs">
+            <button type="button" class="btn btn-small add-key-toggle" id="generate-toggle" aria-expanded="false" aria-controls="generate-panel">Generate</button>
+            <button type="button" class="btn btn-small add-key-toggle" id="import-toggle" aria-expanded="false" aria-controls="import-panel">Import</button>
+          </div>
+        </div>
+
+        <div class="add-key-panel" id="generate-panel" hidden>
+          <form id="generate-form" novalidate>
+            <div class="field">
+              <label for="generate-name">Key name</label>
+              <input id="generate-name" name="name" type="text" required maxlength="80" autocomplete="off" placeholder="e.g. GitHub work">
+            </div>
+            <div class="field">
+              <label for="generate-type">Key type</label>
+              <select id="generate-type" name="keyType">
+                <option value="ed25519">Ed25519 (recommended)</option>
+                <option value="ecdsa-p384">ECDSA P-384</option>
+                <option value="rsa-3072">RSA 3072-bit</option>
+                <option value="rsa-4096">RSA 4096-bit</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="generate-passphrase">Key password <span class="optional">(optional)</span></label>
+              <input id="generate-passphrase" name="passphrase" type="password" maxlength="1024" autocomplete="new-password" aria-describedby="generate-passphrase-hint">
+              <p class="hint" id="generate-passphrase-hint">Leave blank for no key password. If set, it is required each time this key signs and is never stored. The vault master password still encrypts every key.</p>
+            </div>
+            <div class="field">
+              <label for="generate-passphrase-confirm">Confirm key password</label>
+              <input id="generate-passphrase-confirm" name="passphraseConfirm" type="password" maxlength="1024" autocomplete="new-password">
+            </div>
+            <p class="form-error" id="generate-error" role="alert" hidden></p>
+            <div class="button-row">
+              <button type="submit" class="btn btn-primary" id="generate-submit">Generate</button>
+              <button type="button" class="btn btn-quiet" id="generate-cancel">Cancel</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="add-key-panel" id="import-panel" hidden>
+          <form id="import-form" novalidate>
+            <div class="field">
+              <label for="import-file">Private key file <span class="optional">(optional)</span></label>
+              <input id="import-file" name="file" type="file" aria-describedby="import-file-hint">
+              <p class="hint" id="import-file-hint">Choose a file to load it into the text box below, or paste the key directly. The key is read locally and never uploaded.</p>
+            </div>
+            <div class="field">
+              <label for="import-key-text">Private key</label>
+              <textarea id="import-key-text" name="keyText" rows="7" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" aria-describedby="import-key-hint"></textarea>
+              <p class="hint" id="import-key-hint">OpenSSH format (<code>BEGIN OPENSSH PRIVATE KEY</code>), encrypted or unencrypted. Ed25519 and RSA keys of 2048 bits or more are supported. Encrypted keys are stored as-is and their passphrase is requested only when the key is used.</p>
+            </div>
+            <div class="field">
+              <label for="import-name">Key name <span class="optional">(optional)</span></label>
+              <input id="import-name" name="name" type="text" maxlength="80" autocomplete="off" placeholder="Uses the key comment when available">
+            </div>
+            <p class="form-error" id="import-error" role="alert" hidden></p>
+            <div class="button-row">
+              <button type="submit" class="btn btn-primary" id="import-submit">Import</button>
+              <button type="button" class="btn btn-quiet" id="import-cancel">Cancel</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="sticky-footer">
+    <p id="auto-lock-note">Vault stays unlocked until you click Lock or close Chrome.</p>
+  </footer>
+
+  <dialog id="rename-dialog" aria-labelledby="rename-title">
+    <form id="rename-form" class="dialog-body" novalidate>
+      <h2 id="rename-title">Rename key</h2>
+      <div class="field">
+        <label for="rename-name">Key name</label>
+        <input id="rename-name" name="name" type="text" required maxlength="80" autocomplete="off">
+      </div>
+      <p class="form-error" id="rename-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="rename-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="rename-submit">Save name</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <form id="delete-form" class="dialog-body" novalidate>
+      <h2 id="delete-title">Delete key?</h2>
+      <p>Delete <strong id="delete-key-name"></strong> from the vault? Any session grant for this key is revoked. This cannot be undone.</p>
+      <p class="form-error" id="delete-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="delete-cancel" autofocus>Cancel</button>
+        <button type="submit" class="btn btn-danger" id="delete-submit">Delete key</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="copy-private-dialog" aria-labelledby="copy-private-title">
+    <div class="dialog-body">
+      <h2 id="copy-private-title">Copy private key?</h2>
+      <p>Copy the private key for <strong id="copy-private-key-name"></strong> to the clipboard?</p>
+      <p class="notice">Anyone who can read the clipboard, including other applications and extensions, can read a private key copied here. Paste it only into a trusted location, and replace the clipboard contents when finished.</p>
+      <p class="hint" id="copy-private-protection"></p>
+      <form id="copy-private-form" novalidate>
+        <div class="field">
+          <label for="copy-private-master">Master password</label>
+          <input id="copy-private-master" name="masterPassword" type="password" required autocomplete="current-password">
+        </div>
+        <div class="field" id="copy-private-key-password-field" hidden>
+          <label for="copy-private-key-password">Key password</label>
+          <input id="copy-private-key-password" name="keyPassword" type="password" maxlength="1024" autocomplete="off">
+          <p class="hint">This older key record needs its key password to re-encrypt the exported copy. The password is not stored.</p>
+        </div>
+        <p class="form-error" id="copy-private-verify-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn" id="copy-private-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="copy-private-verify-submit">Continue</button>
+        </div>
+      </form>
+      <div id="copy-private-ready" hidden>
+        <p id="copy-private-ready-text"></p>
+        <p class="form-error" id="copy-private-copy-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn" id="copy-private-ready-cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="copy-private-copy-submit">Copy private key</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+</body>
+</html>
