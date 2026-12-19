@@ -1505,6 +1505,7 @@ function selectionCandidateView(key: StoredKey): SelectionCandidate {
     name: key.name,
     algorithm: key.algorithm,
     fingerprint: key.fingerprint,
+    createdAt: key.createdAt,
     ...(key.rsaBits ? { rsaBits: key.rsaBits } : {}),
   };
 }

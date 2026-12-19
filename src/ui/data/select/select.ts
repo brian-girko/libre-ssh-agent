@@ -3,7 +3,22 @@
 // which keys to advertise; the worker verifies the binding, records the choice
 // and enforces it again when a signature is requested.
 
-import type { RpcRequest, RpcResponse, SelectionView } from '../../../shared/protocol';
+import {
+  KEY_PICKER_PREFERENCES_STORAGE_KEY,
+  KEY_SORT_OPTIONS,
+  arrangeCandidates,
+  defaultKeyPickerPreferences,
+  isKeySortId,
+  parseKeyPickerPreferences,
+  type KeyPickerPreferences,
+  type KeySortId,
+} from '../../../shared/key-picker';
+import type { RpcRequest, RpcResponse, SelectionCandidate, SelectionView } from '../../../shared/protocol';
+import {
+  KEY_LIST_SELECTION_EVENT,
+  KeyListView,
+  type KeyListSelectionDetail,
+} from './key-list-view';
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -24,7 +39,12 @@ const hostLabel = byId('host-label');
 const hostFingerprint = byId('host-fingerprint');
 const hostKeyType = byId('host-key-type');
 const selectionWarning = byId('selection-warning');
-const candidateList = byId<HTMLUListElement>('candidate-list');
+const filterInput = byId<HTMLInputElement>('candidate-filter');
+const sortSelect = byId<HTMLSelectElement>('candidate-sort');
+const candidateSummary = byId<HTMLParagraphElement>('candidate-summary');
+const clearFilterButton = byId<HTMLButtonElement>('candidate-clear-filter');
+const candidateEmpty = byId<HTMLParagraphElement>('candidate-empty');
+const candidateList = byId<KeyListView>('candidate-list');
 const rememberRow = byId<HTMLLabelElement>('remember-row');
 const rememberTitle = byId('remember-title');
 const rememberCheckbox = byId<HTMLInputElement>('remember-checkbox');
@@ -40,6 +60,10 @@ let currentView: SelectionView | null = null;
 let decisionPending = false;
 let loadSequence = 0;
 const selected = new Set<string>();
+let sortChoice: KeySortId = defaultKeyPickerPreferences().sort;
+let filterQuery = '';
+let visibleCandidates: SelectionCandidate[] = [];
+let filterAnnouncementTimer: ReturnType<typeof setTimeout> | undefined;
 
 async function selectRpc<T>(request: RpcRequest): Promise<T> {
   let response: RpcResponse<T> | undefined;
@@ -59,6 +83,16 @@ function ensureDialogOpen(titleId: string | null): void {
   else dialog.removeAttribute('aria-labelledby');
 }
 
+function announce(text: string): void {
+  liveRegion.textContent = text;
+}
+
+function clearFilterAnnouncement(): void {
+  if (filterAnnouncementTimer === undefined) return;
+  clearTimeout(filterAnnouncementTimer);
+  filterAnnouncementTimer = undefined;
+}
+
 function showLoading(): void {
   loading.hidden = false;
   active.hidden = true;
@@ -69,6 +103,7 @@ function showLoading(): void {
 function showExpired(message: string): void {
   currentView = null;
   decisionPending = false;
+  clearFilterAnnouncement();
   loading.hidden = true;
   active.hidden = true;
   expired.hidden = false;
@@ -78,7 +113,11 @@ function showExpired(message: string): void {
 }
 
 function updateSendButton(): void {
-  sendButton.disabled = decisionPending || selected.size === 0;
+  const count = selected.size;
+  sendButton.textContent = count > 0
+    ? `Send ${count} key${count === 1 ? '' : 's'}`
+    : 'Send selected keys';
+  sendButton.disabled = decisionPending || count === 0;
 }
 
 function updateCountdown(): void {
@@ -90,42 +129,91 @@ function updateCountdown(): void {
   if (expiryLine) expiryLine.classList.toggle('danger-text', seconds <= 10);
 }
 
-function renderCandidate(key: SelectionView['candidates'][number]): HTMLLIElement {
-  const item = document.createElement('li');
-  item.className = 'candidate';
-
-  const label = document.createElement('label');
-  label.className = 'candidate-label';
-
-  const checkbox = document.createElement('input');
-  checkbox.type = 'checkbox';
-  checkbox.value = key.id;
-  checkbox.checked = selected.has(key.id);
-  checkbox.addEventListener('change', () => {
-    if (checkbox.checked) selected.add(key.id);
-    else selected.delete(key.id);
-    updateSendButton();
+function populateSortOptions(): void {
+  const options = KEY_SORT_OPTIONS.map((option) => {
+    const element = document.createElement('option');
+    element.value = option.id;
+    element.textContent = option.label;
+    return element;
   });
+  sortSelect.replaceChildren(...options);
+}
 
-  const copy = document.createElement('span');
-  copy.className = 'candidate-copy';
+async function loadSortPreference(): Promise<KeySortId> {
+  try {
+    const stored = await chrome.storage.local.get(KEY_PICKER_PREFERENCES_STORAGE_KEY);
+    return parseKeyPickerPreferences(stored[KEY_PICKER_PREFERENCES_STORAGE_KEY]).sort;
+  } catch (error) {
+    console.warn('Could not load the key picker sort preference.', error);
+    return defaultKeyPickerPreferences().sort;
+  }
+}
 
-  const name = document.createElement('span');
-  name.className = 'candidate-name';
-  name.textContent = key.name;
+async function persistSortPreference(sort: KeySortId): Promise<void> {
+  const preferences: KeyPickerPreferences = { version: 1, sort };
+  try {
+    await chrome.storage.local.set({ [KEY_PICKER_PREFERENCES_STORAGE_KEY]: preferences });
+  } catch (error) {
+    console.warn('Could not save the key picker sort preference.', error);
+  }
+}
 
-  const detail = document.createElement('span');
-  detail.className = 'candidate-detail';
-  detail.textContent = `${key.algorithm}${key.rsaBits ? ` (${key.rsaBits}-bit)` : ''}`;
+function updateCandidateSummary(): void {
+  const total = currentView?.candidates.length ?? 0;
+  const shown = visibleCandidates.length;
+  const filtering = filterQuery.trim().length > 0;
+  let summary = filtering
+    ? `${shown} of ${total} key${total === 1 ? '' : 's'} shown`
+    : `${total} key${total === 1 ? '' : 's'}`;
+  const selectedCount = selected.size;
+  if (selectedCount > 0) {
+    let selectedVisible = 0;
+    for (const candidate of visibleCandidates) {
+      if (selected.has(candidate.id)) selectedVisible += 1;
+    }
+    const hidden = selectedCount - selectedVisible;
+    summary += ` · ${selectedCount} selected`;
+    if (hidden > 0) summary += ` (${hidden} hidden by filter)`;
+  }
+  candidateSummary.textContent = summary;
+  clearFilterButton.hidden = filterQuery.length === 0;
+}
 
-  const fingerprint = document.createElement('code');
-  fingerprint.className = 'candidate-fingerprint';
-  fingerprint.textContent = key.fingerprint;
+function updateSelectionUi(): void {
+  updateCandidateSummary();
+  updateSendButton();
+}
 
-  copy.append(name, detail, fingerprint);
-  label.append(checkbox, copy);
-  item.append(label);
-  return item;
+function refreshCandidates(options: { revealFirstSelected?: boolean } = {}): void {
+  const view = currentView;
+  if (!view) return;
+  visibleCandidates = arrangeCandidates(view.candidates, filterQuery, sortChoice);
+  candidateList.setVisibleItems(visibleCandidates);
+  const hasResults = visibleCandidates.length > 0;
+  candidateList.hidden = !hasResults;
+  candidateEmpty.hidden = hasResults;
+  if (!hasResults) {
+    candidateEmpty.textContent = view.candidates.length === 0
+      ? 'No keys are available.'
+      : 'No keys match this filter.';
+  }
+  updateSelectionUi();
+  if (options.revealFirstSelected && hasResults) {
+    requestAnimationFrame(() => candidateList.revealFirstSelected());
+  }
+}
+
+function announceListStatus(): void {
+  if (!currentView) return;
+  announce(candidateSummary.textContent ?? '');
+}
+
+function scheduleFilterAnnouncement(): void {
+  clearFilterAnnouncement();
+  filterAnnouncementTimer = setTimeout(() => {
+    filterAnnouncementTimer = undefined;
+    announceListStatus();
+  }, 350);
 }
 
 function renderActive(view: SelectionView): void {
@@ -135,6 +223,10 @@ function renderActive(view: SelectionView): void {
     decisionPending = false;
     selected.clear();
     for (const id of view.selectedIds) selected.add(id);
+    candidateList.setSelectedIds(selected);
+    filterQuery = '';
+    filterInput.value = '';
+    clearFilterAnnouncement();
   }
   loading.hidden = true;
   expired.hidden = true;
@@ -156,18 +248,7 @@ function renderActive(view: SelectionView): void {
   selectionWarning.hidden = !view.warning;
   selectionWarning.textContent = view.warning ?? '';
 
-  const candidateItems = view.candidates.map((key) => renderCandidate(key));
-  candidateList.replaceChildren(...candidateItems);
-  const firstSelected = candidateItems.find((item) =>
-    item.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked
-  );
-  if (firstSelected) {
-    // Remembered destinations preselect keys; bring the first one into view
-    // after the list has been laid out in the open dialog.
-    requestAnimationFrame(() => {
-      firstSelected.scrollIntoView({ block: 'center', inline: 'nearest' });
-    });
-  }
+  refreshCandidates({ revealFirstSelected: isNewRequest });
 
   // Remembering only makes sense when the binding was verified.
   const canRemember = !isUnbound && view.hostFingerprint != null;
@@ -219,6 +300,7 @@ async function loadState(): Promise<void> {
 async function decide(keyIds: string[]): Promise<void> {
   const view = currentView;
   if (!view || decisionPending || !requestId) return;
+  clearFilterAnnouncement();
   decisionPending = true;
   denyButton.disabled = true;
   sendButton.disabled = true;
@@ -251,6 +333,46 @@ denyButton.addEventListener('click', () => void decide([]));
 sendButton.addEventListener('click', () => void decide([...selected]));
 closeButton.addEventListener('click', () => window.close());
 
+function applyFilterFromInput(): void {
+  filterQuery = filterInput.value;
+  refreshCandidates();
+  scheduleFilterAnnouncement();
+}
+
+filterInput.addEventListener('input', applyFilterFromInput);
+// Some native search-field actions (Escape, Enter, the built-in clear button)
+// fire "search" without a separate "input" event.
+filterInput.addEventListener('search', applyFilterFromInput);
+
+sortSelect.addEventListener('change', () => {
+  const next = isKeySortId(sortSelect.value) ? sortSelect.value : defaultKeyPickerPreferences().sort;
+  if (next === sortChoice) return;
+  sortChoice = next;
+  refreshCandidates();
+  clearFilterAnnouncement();
+  const label = KEY_SORT_OPTIONS.find((option) => option.id === sortChoice)?.label ?? sortChoice;
+  const summary = candidateSummary.textContent?.trim();
+  announce(`Sorted by ${label}${summary ? `. ${summary}` : ''}.`);
+  void persistSortPreference(sortChoice);
+});
+
+clearFilterButton.addEventListener('click', () => {
+  filterQuery = '';
+  filterInput.value = '';
+  refreshCandidates();
+  filterInput.focus();
+  clearFilterAnnouncement();
+  announceListStatus();
+});
+
+candidateList.addEventListener(KEY_LIST_SELECTION_EVENT, (event) => {
+  const detail = (event as CustomEvent<KeyListSelectionDetail>).detail;
+  if (!detail) return;
+  selected.clear();
+  for (const id of detail.selectedIds) selected.add(id);
+  updateSelectionUi();
+});
+
 // Esc denies the request rather than silently dismissing it.
 dialog.addEventListener('cancel', (event) => {
   event.preventDefault();
@@ -268,5 +390,15 @@ chrome.runtime.onMessage.addListener((message: unknown) => {
 
 setInterval(updateCountdown, 250);
 
+populateSortOptions();
+sortSelect.value = sortChoice;
 showLoading();
-void loadState();
+void init();
+
+async function init(): Promise<void> {
+  // Load the persisted order before the first render so the list never flashes
+  // in the default order and then jumps.
+  sortChoice = await loadSortPreference();
+  sortSelect.value = sortChoice;
+  await loadState();
+}

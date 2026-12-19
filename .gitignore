@@ -1,6 +1,8 @@
 node_modules/
 dist/
-third_party/
+third_party/*
+!third_party/list-view/
+!third_party/list-view/**
 .keys/extension-key.pem
 *.log
 .DS_Store

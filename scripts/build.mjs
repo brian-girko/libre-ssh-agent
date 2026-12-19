@@ -35,7 +35,7 @@ await build({
   target: 'chrome137',
   sourcemap: false,
   minify: false,
-  legalComments: 'none',
+  legalComments: 'inline',
   logLevel: 'info',
 });
 
@@ -44,6 +44,13 @@ for (const file of ['src/ui/theme.css']) {
   const target = resolve(dist, file.replace(/^src\/ui\//, ''));
   mkdirSync(dirname(target), { recursive: true });
   cpSync(resolve(root, file), target);
+}
+
+// Keep the license and provenance for the list-view fork alongside the bundle.
+const listViewNoticeDir = resolve(dist, 'third_party/list-view');
+mkdirSync(listViewNoticeDir, { recursive: true });
+for (const file of ['LICENSE', 'UPSTREAM.md']) {
+  cpSync(resolve(root, 'third_party/list-view', file), resolve(listViewNoticeDir, file));
 }
 for (const ui of uiPages) {
   for (const ext of ['html', 'css']) {

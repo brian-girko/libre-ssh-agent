@@ -195,6 +195,19 @@ When an identity list is requested:
   remembered keys without a window; new destinations and unbound clients still
   ask once.
 
+The destination picker shows keys as compact checkbox rows. Use **Filter keys**
+to narrow by name, key type, or fingerprint; multiple words must all match, and
+case and accents are ignored. The **Sort** menu offers Name A–Z, Name Z–A,
+Newest first, Oldest first, and Key type. The chosen sort is saved in
+`chrome.storage.local` for this browser profile and restored the next time the
+picker opens; the filter is not saved. Selections survive filtering and
+sorting, and the summary warns when selected keys are hidden by the filter.
+Rows toggle with a click, Space, or Enter; arrow keys, Home/End, and typing a
+key's name move focus without changing the selection. The picker's compact list
+is a modified fork of
+[`list-view`](https://github.com/lunu-bounir/list-view) v0.2.1 under MPL-2.0;
+see `third_party/list-view/UPSTREAM.md` and `LICENSE`.
+
 The selection is cached per socket and is also enforced in the service worker
 when a signature is requested: the SSH agent protocol treats the identity list
 as advisory, so a client could ask to sign without listing first. A remembered
@@ -577,6 +590,7 @@ src/ui/              shared theme, icons, and helpers; data/<ui>/ holds each UI 
 native/agent-server.js  SSH agent server executed inside native-client's script VM
 scripts/             build, icons, agent embed, setup, uninstall
 third_party/native-client/  stock upstream host and installer, pinned commit (not in git; fetched by script)
+third_party/list-view/  MPL-2.0 license and provenance for the picker list fork
 tests/               Node tests and OpenSSH fixtures
 ```
 

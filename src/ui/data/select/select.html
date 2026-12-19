@@ -48,9 +48,22 @@
 
         <fieldset class="key-picker">
           <legend>Keys to offer</legend>
-          <div class="key-picker-scroll">
-            <ul id="candidate-list" class="candidate-list"></ul>
+          <div class="key-picker-toolbar">
+            <div class="key-filter">
+              <label for="candidate-filter">Filter keys</label>
+              <input id="candidate-filter" type="search" placeholder="Name, type, or fingerprint" autocomplete="off" spellcheck="false" aria-controls="candidate-list">
+            </div>
+            <div class="key-sort">
+              <label for="candidate-sort">Sort</label>
+              <select id="candidate-sort"></select>
+            </div>
           </div>
+          <div class="key-picker-meta">
+            <p id="candidate-summary" class="key-picker-summary"></p>
+            <button type="button" class="btn btn-quiet btn-small" id="candidate-clear-filter" hidden>Clear filter</button>
+          </div>
+          <p id="candidate-empty" class="candidate-empty" hidden>No keys match this filter.</p>
+          <key-list-view id="candidate-list" group-label="Keys to offer"></key-list-view>
         </fieldset>
 
         <footer class="select-footer">

@@ -216,8 +216,9 @@ export type ConfirmDecision = 'allow-once' | 'allow-session' | 'reject';
 export interface SelectionCandidate {
   id: string;
   name: string;
-  algorithm: string;
+  algorithm: KeyAlgorithm;
   fingerprint: string;
+  createdAt: number;
   rsaBits?: number;
 }
 

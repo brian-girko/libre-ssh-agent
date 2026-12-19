@@ -803,6 +803,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.deepEqual(selection1.selectedIds, []);
   assert.equal(selection1.candidates.length, 1);
   assert.equal(selection1.candidates[0].id, key.id);
+  assert.equal(selection1.candidates[0].createdAt, key.createdAt, 'picker candidates expose creation time for sorting');
   assert.equal(SELECT_TIMEOUT_MS, 120_000);
   assert.ok(
     selection1.expiresAt >= Date.now() + SELECT_TIMEOUT_MS - 5000,
