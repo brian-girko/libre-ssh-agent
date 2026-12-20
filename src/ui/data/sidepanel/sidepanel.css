@@ -494,3 +494,9 @@ dialog {
     transition: none !important;
   }
 }
+
+/* The unlock popup reuses this page but hides everything except the unlock form. */
+body.unlock-mode .header-actions,
+body.unlock-mode .locked-switch {
+  display: none;
+}

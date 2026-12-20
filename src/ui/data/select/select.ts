@@ -269,8 +269,11 @@ function renderActive(view: SelectionView): void {
   updateSendButton();
 
   if (isNewRequest) {
-    // Deny is the safe default; a stray Enter must not send keys.
-    denyButton.focus();
+    // Put keyboard navigation and type-ahead to work immediately. Space
+    // toggles a key row and Enter sends the selection. With no keys to choose,
+    // fall back to Deny.
+    if (visibleCandidates.length > 0) candidateList.focus();
+    else denyButton.focus();
   }
   updateCountdown();
 }
@@ -338,6 +341,31 @@ function applyFilterFromInput(): void {
   refreshCandidates();
   scheduleFilterAnnouncement();
 }
+
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (active.hidden || !dialog.open) return;
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+  if (event.key.toLowerCase() !== 'f') return;
+  event.preventDefault();
+  filterInput.focus();
+  filterInput.select();
+}, { capture: true });
+
+// Enter submits from the key list (including its shadow DOM checkboxes) and the
+// filter field. Controls with their own Enter action keep their native behavior.
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (active.hidden || !dialog.open) return;
+  if (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const path = event.composedPath();
+  const fromKeyList = path.includes(candidateList);
+  const fromFilter = path.includes(filterInput);
+  if (!fromKeyList && !fromFilter) return;
+  if (decisionPending || selected.size === 0) return;
+  event.preventDefault();
+  void decide([...selected]);
+});
 
 filterInput.addEventListener('input', applyFilterFromInput);
 // Some native search-field actions (Escape, Enter, the built-in clear button)

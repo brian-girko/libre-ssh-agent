@@ -468,10 +468,6 @@ export class KeyListView extends HTMLElement {
       case 'End':
         nextIndex = this.#visibleIds.length - 1;
         break;
-      case 'Enter':
-        event.preventDefault();
-        target.click();
-        return;
       default:
         if (event.key.length === 1 && event.key !== ' ') {
           if (this.#handleTypeahead(event.key)) event.preventDefault();

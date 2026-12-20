@@ -183,6 +183,34 @@ body {
   border-color: var(--border-strong);
 }
 
+.timed-grant {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border);
+}
+
+.timed-grant label {
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.timed-grant-row {
+  display: grid;
+  grid-template-columns: minmax(7.5rem, 1fr) 2fr;
+  gap: 0.55rem;
+}
+
+.timed-grant-row .btn {
+  grid-column: auto;
+}
+
+.timed-grant .hint {
+  margin: 0;
+}
+
 .confirm-actions .btn-primary {
   border-color: var(--accent);
 }
@@ -191,5 +219,9 @@ body {
   .detail-row {
     grid-template-columns: 1fr;
     gap: 0.1rem;
+  }
+
+  .timed-grant-row {
+    grid-template-columns: 1fr;
   }
 }

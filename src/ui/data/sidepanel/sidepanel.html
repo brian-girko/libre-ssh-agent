@@ -57,7 +57,8 @@
       <div class="card">
         <div id="locked-unlock-view">
           <h2 id="unlock-heading">Unlock your vault</h2>
-          <p class="lede">Keys are unavailable to the SSH agent until you unlock the vault.</p>
+          <p class="notice" id="unlock-request-notice" role="status" hidden>An SSH client is waiting. Unlock the vault to continue to key selection or signing approval.</p>
+          <p class="lede" id="unlock-lede">Keys are unavailable to the SSH agent until you unlock the vault.</p>
           <p class="form-success" id="unlock-success" role="status" hidden></p>
           <form id="unlock-form" novalidate>
             <div class="field">
@@ -146,10 +147,10 @@ npm run setup</code></pre>
 
       <section class="card" id="grants-card" aria-labelledby="grants-heading" hidden>
         <div class="section-head">
-          <h2 id="grants-heading">Session grants</h2>
+          <h2 id="grants-heading">Active grants</h2>
           <button type="button" class="btn btn-small" id="revoke-grants-button">Revoke all</button>
         </div>
-        <p class="hint">These keys can sign without prompting for <strong>any local application</strong> until you lock, revoke, or restart Chrome. Native-client does not expose a trustworthy requesting-app identity, so a session grant is scoped to the key only.</p>
+        <p class="hint">These keys can sign without prompting for <strong>any local application</strong>. Timed grants expire automatically; session grants last until you lock, revoke, or restart Chrome. Locking, revoking, or restarting always ends a grant early. Native-client cannot tie a grant to a specific app, so grants are scoped to the key only.</p>
         <ul class="grants-list" id="grants-list"></ul>
       </section>
 
@@ -252,7 +253,7 @@ npm run setup</code></pre>
   <dialog id="delete-dialog" aria-labelledby="delete-title">
     <form id="delete-form" class="dialog-body" novalidate>
       <h2 id="delete-title">Delete key?</h2>
-      <p>Delete <strong id="delete-key-name"></strong> from the vault? Any session grant for this key is revoked. This cannot be undone.</p>
+      <p>Delete <strong id="delete-key-name"></strong> from the vault? Any active grant for this key is revoked. This cannot be undone.</p>
       <p class="form-error" id="delete-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="btn" id="delete-cancel" autofocus>Cancel</button>

@@ -2,11 +2,15 @@
 // time. Decisions are sent to the service worker, which is the enforcement
 // point for signing, grants, timeouts, and locking.
 
-import type {
-  ConfirmDecision,
-  ConfirmView,
-  RpcRequest,
-  RpcResponse,
+import {
+  DEFAULT_TIMED_GRANT_MINUTES,
+  isTimedGrantMinutes,
+  TIMED_GRANT_MINUTES,
+  type ConfirmDecision,
+  type ConfirmView,
+  type RpcRequest,
+  type RpcResponse,
+  type TimedGrantMinutes,
 } from '../../../shared/protocol';
 import { buildKeepassAutomationKey } from '../../../shared/keepass';
 import {
@@ -44,7 +48,8 @@ const decisionError = byId('decision-error');
 const rejectButton = byId<HTMLButtonElement>('reject-button');
 const allowOnceButton = byId<HTMLButtonElement>('allow-once-button');
 const allowSessionButton = byId<HTMLButtonElement>('allow-session-button');
-const sessionHint = byId('session-hint');
+const grantDurationSelect = byId<HTMLSelectElement>('grant-duration');
+const allowTimedButton = byId<HTMLButtonElement>('allow-timed-button');
 const liveRegion = byId('confirm-live');
 
 let currentView: ConfirmView | null = null;
@@ -57,6 +62,29 @@ let keepassProbeSeq = 0;
 let fillGeneration = 0;
 let fillController: AbortController | null = null;
 let fillStage: 'helper' | null = null;
+
+function durationLabel(minutes: TimedGrantMinutes): string {
+  if (minutes === 60) return '1 hour';
+  if (minutes > 60) return `${minutes / 60} hours`;
+  return `${minutes} minutes`;
+}
+
+function updateTimedGrantLabel(): void {
+  const minutes = Number(grantDurationSelect.value);
+  if (!isTimedGrantMinutes(minutes)) return;
+  const duration = durationLabel(minutes);
+  allowTimedButton.textContent = `Allow this key for ${duration}`;
+  allowTimedButton.title = `Skip further prompts for this key for ${duration}, unless you lock, revoke, or restart sooner.`;
+}
+
+for (const minutes of TIMED_GRANT_MINUTES) {
+  const option = document.createElement('option');
+  option.value = String(minutes);
+  option.textContent = durationLabel(minutes);
+  grantDurationSelect.append(option);
+}
+grantDurationSelect.value = String(DEFAULT_TIMED_GRANT_MINUTES);
+updateTimedGrantLabel();
 
 async function confirmRpc<T>(request: RpcRequest): Promise<T> {
   let response: RpcResponse<T> | undefined;
@@ -96,6 +124,8 @@ function setButtonsDisabled(disabled: boolean): void {
   rejectButton.disabled = disabled;
   allowOnceButton.disabled = disabled;
   allowSessionButton.disabled = disabled;
+  allowTimedButton.disabled = disabled;
+  grantDurationSelect.disabled = disabled;
 }
 
 function showReadError(message: string): void {
@@ -262,8 +292,6 @@ function renderActive(view: ConfirmView): void {
   }
   forwardingNotice.hidden = !view.isForwarding;
   keyPasswordField.hidden = !view.passphraseProtected;
-  allowSessionButton.hidden = view.passphraseProtected;
-  sessionHint.hidden = view.passphraseProtected;
   if (!view.passphraseProtected || isNewRequest) keyPasswordInput.value = '';
   queueLabel.hidden = view.queueLength <= 1;
   queueLabel.textContent = view.queueLength > 1
@@ -313,7 +341,7 @@ function updateCountdown(): void {
   }
 }
 
-async function decide(decision: ConfirmDecision): Promise<void> {
+async function decide(decision: ConfirmDecision, grantDurationMinutes?: TimedGrantMinutes): Promise<void> {
   const view = currentView;
   if (!view || decisionPending) return;
   cancelKeyPasswordFill();
@@ -334,13 +362,16 @@ async function decide(decision: ConfirmDecision): Promise<void> {
   decisionError.textContent = '';
   liveRegion.textContent = decision === 'reject'
     ? 'Rejecting the signing request.'
-    : 'Approving the signing request.';
+    : decision === 'allow-timed' && grantDurationMinutes !== undefined
+      ? `Approving the signing request and allowing this key for ${durationLabel(grantDurationMinutes)}.`
+      : 'Approving the signing request.';
   try {
     await confirmRpc<null>({
       type: 'confirm:decide',
       requestId: view.requestId,
       decision,
       ...(keyPassword !== undefined ? { keyPassword } : {}),
+      ...(grantDurationMinutes !== undefined ? { grantDurationMinutes } : {}),
     });
     // The password is transient and cleared as soon as the decision returns.
     keyPasswordInput.value = '';
@@ -376,6 +407,12 @@ keyPasswordInput.addEventListener('input', () => {
 rejectButton.addEventListener('click', () => void decide('reject'));
 allowOnceButton.addEventListener('click', () => void decide('allow-once'));
 allowSessionButton.addEventListener('click', () => void decide('allow-session'));
+allowTimedButton.addEventListener('click', () => {
+  const minutes = Number(grantDurationSelect.value);
+  if (!isTimedGrantMinutes(minutes)) return;
+  void decide('allow-timed', minutes);
+});
+grantDurationSelect.addEventListener('change', updateTimedGrantLabel);
 closeButton.addEventListener('click', () => window.close());
 
 // Esc or the platform back gesture rejects an active request rather than

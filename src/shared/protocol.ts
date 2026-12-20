@@ -17,6 +17,17 @@ export const AUTO_LOCK_MS = 15 * 60_000;
 export const PRIVATE_KEY_EXPORT_TTL_MS = 60_000;
 export const RECONNECT_ALARM = 'agent-reconnect';
 
+// Reusable approvals may last until lock (a session grant) or for one of these
+// fixed periods. The worker validates the selected value; pages never send an
+// expiry timestamp.
+export const TIMED_GRANT_MINUTES = [5, 15, 60, 240] as const;
+export type TimedGrantMinutes = (typeof TIMED_GRANT_MINUTES)[number];
+export const DEFAULT_TIMED_GRANT_MINUTES: TimedGrantMinutes = 15;
+
+export function isTimedGrantMinutes(value: unknown): value is TimedGrantMinutes {
+  return typeof value === 'number' && (TIMED_GRANT_MINUTES as readonly number[]).includes(value);
+}
+
 export type AgentRuntimeStatus = 'connecting' | 'online' | 'offline' | 'error';
 
 // Destination learned from OpenSSH's session-bind@openssh.com extension. The
@@ -138,6 +149,9 @@ export interface SessionGrantInfo {
   keyId: string;
   keyName: string;
   grantedAt: number;
+  // Wall-clock expiry for display. Null means the grant lasts until lock,
+  // revoke, or restart. Enforcement uses a monotonic deadline in the worker.
+  expiresAt: number | null;
 }
 
 export interface PrivateKeyExportAuthorization {
@@ -211,7 +225,7 @@ export interface ConfirmView {
   keepassHelperId: string | null;
 }
 
-export type ConfirmDecision = 'allow-once' | 'allow-session' | 'reject';
+export type ConfirmDecision = 'allow-once' | 'allow-session' | 'allow-timed' | 'reject';
 
 export interface SelectionCandidate {
   id: string;
@@ -262,7 +276,7 @@ export type RpcRequest =
   | { type: 'backup:export'; masterPassword: string }
   | { type: 'backup:import'; password: string; fileText: string }
   | { type: 'confirm:get-state' }
-  | { type: 'confirm:decide'; requestId: string; decision: ConfirmDecision; keyPassword?: string }
+  | { type: 'confirm:decide'; requestId: string; decision: ConfirmDecision; keyPassword?: string; grantDurationMinutes?: TimedGrantMinutes }
   | { type: 'select:get-state'; requestId: string }
   | { type: 'select:decide'; requestId: string; keyIds: string[]; remember: boolean };
 

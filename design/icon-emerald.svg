@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Raised Diamond Shield — Emerald Vault</title>
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6ee7b7"/>
+      <stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="bottom" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#10b981"/>
+      <stop offset="1" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse" x1="0" y1="34" x2="0" y2="95">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d1fae5"/>
+    </linearGradient>
+    <clipPath id="gem">
+      <rect x="21" y="21" width="86" height="86" rx="10" transform="rotate(45 64 64)"/>
+    </clipPath>
+    <!-- Keyhole cutout for the shield. White keeps the shield, black removes the keyhole. -->
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="#fff"/>
+      <circle cx="64" cy="53" r="7.5" fill="#000"/>
+      <path d="M59.5 58H68.5L72 76C72.4 79 68.8 81 64 81C59.2 81 55.6 79 56 76Z" fill="#000"/>
+    </mask>
+    <path id="mark" d="M64 34C56 39.5 48.5 41.2 41 42.5V63C41 78.5 50.5 89 64 95C77.5 89 87 78.5 87 63V42.5C79.5 41.2 72 39.5 64 34Z"/>
+  </defs>
+  <g clip-path="url(#gem)">
+    <rect width="128" height="128" fill="url(#bottom)"/>
+    <!-- crown (top half) catches the light -->
+    <path d="M0 0H128V64L64 20L0 64Z" fill="url(#top)"/>
+    <!-- one darker lower facet -->
+    <path d="M128 64L64 128L0 64H64Z" fill="#064e3b" opacity="0.10"/>
+    <!-- table facet echoing the diamond, kept faint so the mark stays in charge -->
+    <path d="M64 30L90 64L64 98L38 64Z" fill="#ffffff" opacity="0.07"/>
+    <!-- raised shield with keyhole cutout: single soft shadow, clean white face -->
+    <g transform="translate(0 3)" mask="url(#cut)" opacity="0.22">
+      <use href="#mark" fill="#064e3b"/>
+    </g>
+    <g mask="url(#cut)">
+      <use href="#mark" fill="url(#face)"/>
+    </g>
+  </g>
+</svg>

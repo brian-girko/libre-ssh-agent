@@ -25,6 +25,12 @@ function byId<T extends HTMLElement>(id: string): T {
   return element as T;
 }
 
+const unlockMode = new URLSearchParams(window.location.search).get('unlock') === '1';
+if (unlockMode) {
+  document.body.classList.add('unlock-mode');
+  document.title = 'Unlock Libre SSH Agent';
+}
+
 async function rpc<T>(request: RpcRequest): Promise<T> {
   let response: RpcResponse<T> | undefined;
   try {
@@ -67,6 +73,8 @@ const unlockSubmit = byId<HTMLButtonElement>('unlock-submit');
 const unlockKeepassRead = byId<HTMLButtonElement>('unlock-keepass-read');
 const unlockKeepassError = byId('unlock-keepass-error');
 const unlockSuccess = byId('unlock-success');
+const unlockRequestNotice = byId('unlock-request-notice');
+const unlockLede = byId('unlock-lede');
 const lockedUnlockView = byId('locked-unlock-view');
 const lockedChangeView = byId('locked-change-view');
 const changePasswordOpen = byId<HTMLButtonElement>('change-password-open');
@@ -229,6 +237,25 @@ function formatTime(timestamp: number): string {
   } catch {
     return 'earlier';
   }
+}
+
+function formatTimeWithSeconds(timestamp: number): string {
+  try {
+    return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch {
+    return 'later';
+  }
+}
+
+function formatGrantRemaining(expiresAt: number, now = Date.now()): string {
+  const remaining = expiresAt - now;
+  if (remaining <= 0) return 'expired';
+  if (remaining < 60_000) return 'in less than a minute';
+  const minutes = Math.ceil(remaining / 60_000);
+  if (minutes < 60) return `in ${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return remainder === 0 ? `in ${hours} hr` : `in ${hours} hr ${remainder} min`;
 }
 
 function masterFillError(screen: MasterPasswordScreen): HTMLElement {
@@ -435,17 +462,27 @@ function render(state: UiState): void {
     void probeKeepass();
   }
   const screen = vault.status;
+  if (unlockMode) {
+    if (screen !== 'locked') {
+      window.close();
+      return;
+    }
+    unlockRequestNotice.hidden = false;
+    unlockLede.textContent = 'The vault is locked. Unlock it once to continue the waiting request.';
+  }
   document.body.dataset.screen = screen;
   screenNone.hidden = screen !== 'none';
   screenLocked.hidden = screen !== 'locked';
   screenUnlocked.hidden = screen !== 'unlocked';
   lockButton.hidden = screen !== 'unlocked';
 
-  headerStatus.textContent = screen === 'unlocked'
-    ? 'Vault unlocked'
-    : screen === 'locked'
-      ? 'Vault locked'
-      : 'No vault yet';
+  headerStatus.textContent = unlockMode
+    ? 'Unlock required'
+    : screen === 'unlocked'
+      ? 'Vault unlocked'
+      : screen === 'locked'
+        ? 'Vault locked'
+        : 'No vault yet';
 
   if (vault.error) {
     vaultErrorBanner.textContent = vault.error;
@@ -534,6 +571,13 @@ function renderAgent(agent: AgentStatus): void {
   }
 }
 
+function grantMetaText(grant: SessionGrantInfo, now = Date.now()): string {
+  const granted = `any local application · granted ${formatTime(grant.grantedAt)}`;
+  return grant.expiresAt == null
+    ? `${granted} · until you lock or restart`
+    : `${granted} · expires ${formatGrantRemaining(grant.expiresAt, now)}`;
+}
+
 function renderGrants(grants: SessionGrantInfo[]): void {
   grantsCard.hidden = grants.length === 0;
   grantsList.replaceChildren();
@@ -544,11 +588,37 @@ function renderGrants(grants: SessionGrantInfo[]): void {
     key.textContent = grant.keyName;
     const meta = document.createElement('span');
     meta.className = 'grant-meta';
-    meta.textContent = `any local application · granted ${formatTime(grant.grantedAt)}`;
+    if (grant.expiresAt == null) {
+      meta.textContent = grantMetaText(grant);
+    } else {
+      meta.dataset.expiresAt = String(grant.expiresAt);
+      meta.title = `Expires at ${formatTimeWithSeconds(grant.expiresAt)}`;
+      meta.textContent = grantMetaText(grant);
+    }
     item.append(key, meta);
     grantsList.append(item);
   }
 }
+
+function updateGrantExpiries(): void {
+  let refreshNeeded = false;
+  for (const meta of Array.from(grantsList.querySelectorAll<HTMLElement>('[data-expires-at]'))) {
+    const expiresAt = Number(meta.dataset.expiresAt);
+    if (!Number.isFinite(expiresAt)) continue;
+    const grant = currentState?.sessionGrants.find((item) => item.expiresAt === expiresAt);
+    if (!grant) continue;
+    meta.textContent = grantMetaText(grant);
+    if (Date.now() >= expiresAt && meta.dataset.expired !== 'true') {
+      meta.dataset.expired = 'true';
+      refreshNeeded = true;
+    }
+  }
+  // The worker removes expired grants through timers, but refresh as a
+  // fallback if a broadcast was missed while the panel was open.
+  if (refreshNeeded) void refresh();
+}
+
+setInterval(updateGrantExpiries, 15_000);
 
 function makeButton(label: string, ariaLabel: string, className: string, onClick: () => void): HTMLButtonElement {
   const button = document.createElement('button');
@@ -868,7 +938,7 @@ revokeGrantsButton.addEventListener('click', () => {
   void withButton(revokeGrantsButton, 'Revoking…', async () => {
     try {
       await rpc<null>({ type: 'ui:revoke-session-grants' });
-      announce('All session grants revoked.');
+      announce('All active grants revoked.');
       await refresh();
     } catch (error) {
       announce(errorMessage(error));
@@ -1137,7 +1207,7 @@ deleteForm.addEventListener('submit', (event) => {
     try {
       await rpc<null>({ type: 'key:delete', id });
       deleteDialog.close();
-      announce('Key deleted and its session grants revoked.');
+      announce('Key deleted and its active grants revoked.');
       await refresh();
     } catch (error) {
       setFormError(deleteError, errorMessage(error));

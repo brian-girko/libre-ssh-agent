@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Icon color schemes — Libre SSH Agent</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f6fb;
+      --panel: #ffffff;
+      --text: #172033;
+      --muted: #5b677d;
+      --border: #dce2ee;
+      --shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 8px 24px rgb(15 23 42 / 0.06);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0e131d;
+        --panel: #161d2b;
+        --text: #eef2f9;
+        --muted: #9aa7bd;
+        --border: #2a3548;
+        --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 8px 24px rgb(0 0 0 / 0.25);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: clamp(1rem, 3vw, 2.5rem);
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    header { max-inline-size: 70ch; margin-block-end: 1.5rem; }
+    h1 { margin: 0 0 0.35rem; font-size: clamp(1.4rem, 2.5vw, 2rem); line-height: 1.15; }
+    header p { margin: 0; color: var(--muted); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+      gap: 1rem;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      overflow: clip;
+    }
+    .hero {
+      display: grid;
+      place-items: center;
+      padding: 1.25rem;
+      background:
+        radial-gradient(circle at 50% 45%, rgb(125 155 255 / 0.14), transparent 65%),
+        repeating-conic-gradient(from 0deg, rgb(127 127 127 / 0.05) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+    }
+    .hero img { display: block; inline-size: 128px; block-size: 128px; }
+    .body { padding: 0.9rem 1rem 1rem; border-block-start: 1px solid var(--border); }
+    h2 { margin: 0; font-size: 1.05rem; }
+    .note { margin: 0.15rem 0 0.75rem; color: var(--muted); font-size: 0.88rem; }
+    .sizes { display: grid; gap: 0.4rem; }
+    .size-group { display: flex; align-items: center; gap: 0.6rem; }
+    .size-label { inline-size: 2.7rem; font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .strip { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.5rem; border-radius: 8px; flex: 1 1 auto; }
+    .strip.light { background: #eef1f6; }
+    .strip.dark { background: #202124; }
+    .strip img { display: block; }
+    .swatches { display: grid; gap: 0.25rem; margin: 0.8rem 0 0; padding-block-start: 0.7rem; border-block-start: 1px solid var(--border); font-size: 0.76rem; }
+    .swatches div { display: grid; grid-template-columns: 3.5rem 1fr; align-items: center; gap: 0.5rem; }
+    .swatches dt { color: var(--muted); }
+    .swatches dd { display: flex; align-items: center; gap: 0.4rem; margin: 0; font-variant-numeric: tabular-nums; }
+    .chip { inline-size: 20px; block-size: 20px; border-radius: 5px; border: 1px solid rgb(127 127 127 / 0.35); flex: none; }
+    footer { margin-block-start: 1.5rem; color: var(--muted); font-size: 0.82rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Icon color schemes</h1>
+    <p>Seven palettes for the Raised Diamond Shield icon. The 16px and 32px previews use the full-bleed crop that ships in the extension; 48px and 128px keep the original margins.</p>
+  </header>
+  <main class="grid">
+
+      <article class="card" aria-labelledby="name-sapphire">
+        <div class="hero">
+          <img src="png/sapphire-128.png" width="128" height="128" alt="Sapphire (current) icon at 128px">
+        </div>
+        <div class="body">
+          <h2 id="name-sapphire">Sapphire (current)</h2>
+          <p class="note">Cool, trustworthy</p>
+          <div class="sizes">
+            <div class="size-group">
+              <span class="size-label">Light</span>
+              <span class="strip light"><img src="png/sapphire-48.png" width="48" height="48" alt=""><img src="png/sapphire-32.png" width="32" height="32" alt=""><img src="png/sapphire-16.png" width="16" height="16" alt=""></span>
+            </div>
+            <div class="size-group">
+              <span class="size-label">Dark</span>
+              <span class="strip dark"><img src="png/sapphire-48.png" width="48" height="48" alt=""><img src="png/sapphire-32.png" width="32" height="32" alt=""><img src="png/sapphire-16.png" width="16" height="16" alt=""></span>
+            </div>
+          </div>
+          <dl class="swatches">
+            <div><dt>Top</dt><dd><span class="chip" style="background: linear-gradient(#a9c9fb, #8ab4f8)"></span>#a9c9fb → #8ab4f8</dd></div>
+            <div><dt>Bottom</dt><dd><span class="chip" style="background: linear-gradient(#7aa5f2, #5d8fe9)"></span>#7aa5f2 → #5d8fe9</dd></div>
+            <div><dt>Face</dt><dd><span class="chip" style="background: linear-gradient(#fff, #cfe2ff)"></span>#ffffff → #cfe2ff</dd></div>
+            <div><dt>Shadow</dt><dd><span class="chip" style="background: #0d2247"></span>#0d2247</dd></div>
+          </dl>
+        </div>
+      </article>
+
+      <article class="card" aria-labelledby="name-emerald">
+        <div class="hero">
+          <img src="png/emerald-128.png" width="128" height="128" alt="Emerald Vault icon at 128px">
+        </div>
+        <div class="body">
+          <h2 id="name-emerald">Emerald Vault</h2>
+          <p class="note">Security, vault green</p>
+          <div class="sizes">
+            <div class="size-group">
+              <span class="size-label">Light</span>
+              <span class="strip light"><img src="png/emerald-48.png" width="48" height="48" alt=""><img src="png/emerald-32.png" width="32" height="32" alt=""><img src="png/emerald-16.png" width="16" height="16" alt=""></span>
+            </div>
+            <div class="size-group">
+              <span class="size-label">Dark</span>
+              <span class="strip dark"><img src="png/emerald-48.png" width="48" height="48" alt=""><img src="png/emerald-32.png" width="32" height="32" alt=""><img src="png/emerald-16.png" width="16" height="16" alt=""></span>
+            </div>
+          </div>
+          <dl class="swatches">
+            <div><dt>Top</dt><dd><span class="chip" style="background: linear-gradient(#6ee7b7, #34d399)"></span>#6ee7b7 → #34d399</dd></div>
+            <div><dt>Bottom</dt><dd><span class="chip" style="background: linear-gradient(#10b981, #059669)"></span>#10b981 → #059669</dd></div>
+            <div><dt>Face</dt><dd><span class="chip" style="background: linear-gradient(#fff, #d1fae5)"></span>#ffffff → #d1fae5</dd></div>
+            <div><dt>Shadow</dt><dd><span class="chip" style="background: #064e3b"></span>#064e3b</dd></div>
+          </dl>
+        </div>
+      </article>
+
+      <article class="card" aria-labelledby="name-amethyst">
+        <div class="hero">
+          <img src="png/amethyst-128.png" width="128" height="128" alt="Amethyst icon at 128px">
+        </div>
+        <div class="body">
+          <h2 id="name-amethyst">Amethyst</h2>
+          <p class="note">Modern, dev-tool violet</p>
+          <div class="sizes">
+            <div class="size-group">
+              <span class="size-label">Light</span>
+              <span class="strip light"><img src="png/amethyst-48.png" width="48" height="48" alt=""><img src="png/amethyst-32.png" width="32" height="32" alt=""><img src="png/amethyst-16.png" width="16" height="16" alt=""></span>
+            </div>
+            <div class="size-group">
+              <span class="size-label">Dark</span>
+              <span class="strip dark"><img src="png/amethyst-48.png" width="48" height="48" alt=""><img src="png/amethyst-32.png" width="32" height="32" alt=""><img src="png/amethyst-16.png" width="16" height="16" alt=""></span>
+            </div>
+          </div>
+          <dl class="swatches">
+            <div><dt>Top</dt><dd><span class="chip" style="background: linear-gradient(#c4b5fd, #a78bfa)"></span>#c4b5fd → #a78bfa</dd></div>
+            <div><dt>Bottom</dt><dd><span class="chip" style="background: linear-gradient(#8b5cf6, #6d28d9)"></span>#8b5cf6 → #6d28d9</dd></div>
+            <div><dt>Face</dt><dd><span class="chip" style="background: linear-gradient(#fff, #ede9fe)"></span>#ffffff → #ede9fe</dd></div>
+            <div><dt>Shadow</dt><dd><span class="chip" style="background: #2e1065"></span>#2e1065</dd></div>
+          </dl>
+        </div>
+      </article>
+
+      <article class="card" aria-labelledby="name-amber">
+        <div class="hero">
+          <img src="png/amber-128.png" width="128" height="128" alt="Amber / Gold icon at 128px">
+        </div>
+        <div class="body">
+          <h2 id="name-amber">Amber / Gold</h2>
+          <p class="note">Warm, key/badge look</p>
+          <div class="sizes">
+            <div class="size-group">
+              <span class="size-label">Light</span>
+              <span class="strip light"><img src="png/amber-48.png" width="48" height="48" alt=""><img src="png/amber-32.png" width="32" height="32" alt=""><img src="png/amber-16.png" width="16" height="16" alt=""></span>
+            </div>
+            <div class="size-group">
+              <span class="size-label">Dark</span>
+              <span class="strip dark"><img src="png/amber-48.png" width="48" height="48" alt=""><img src="png/amber-32.png" width="32" height="32" alt=""><img src="png/amber-16.png" width="16" height="16" alt=""></span>
+            </div>
+          </div>
+          <dl class="swatches">
+            <div><dt>Top</dt><dd><span class="chip" style="background: linear-gradient(#fde68a, #fbbf24)"></span>#fde68a → #fbbf24</dd></div>
+            <div><dt>Bottom</dt><dd><span class="chip" style="background: linear-gradient(#f59e0b, #d97706)"></span>#f59e0b → #d97706</dd></div>
+            <div><dt>Face</dt><dd><span class="chip" style="background: linear-gradient(#fff, #fef3c7)"></span>#ffffff → #fef3c7</dd></div>
+            <div><dt>Shadow</dt><dd><span class="chip" style="background: #78350f"></span>#78350f</dd></div>
+          </dl>
+        </div>
+      </article>
+
+      <article class="card" aria-labelledby="name-ruby">
+        <div class="hero">
+          <img src="png/ruby-128.png" width="128" height="128" alt="Ruby icon at 128px">
+        </div>
+        <div class="body">
+          <h2 id="name-ruby">Ruby</h2>
+          <p class="note">Bold, high urgency</p>
+          <div class="sizes">
+            <div class="size-group">
+              <span class="size-label">Light</span>
+              <span class="strip light"><img src="png/ruby-48.png" width="48" height="48" alt=""><img src="png/ruby-32.png" width="32" height="32" alt=""><img src="png/ruby-16.png" width="16" height="16" alt=""></span>
+            </div>
+            <div class="size-group">
+              <span class="size-label">Dark</span>
+              <span class="strip dark"><img src="png/ruby-48.png" width="48" height="48" alt=""><img src="png/ruby-32.png" width="32" height="32" alt=""><img src="png/ruby-16.png" width="16" height="16" alt=""></span>
+            </div>
+          </div>
+          <dl class="swatches">
+            <div><dt>Top</dt><dd><span class="chip" style="background: linear-gradient(#fda4af, #fb7185)"></span>#fda4af → #fb7185</dd></div>
+            <div><dt>Bottom</dt><dd><span class="chip" style="background: linear-gradient(#e11d48, #be123c)"></span>#e11d48 → #be123c</dd></div>
+            <div><dt>Face</dt><dd><span class="chip" style="background: linear-gradient(#fff, #ffe4e6)"></span>#ffffff → #ffe4e6</dd></div>
+            <div><dt>Shadow</dt><dd><span class="chip" style="background: #4c0519"></span>#4c0519</dd></div>
+          </dl>
+        </div>
+      </article>
+
+      <article class="card" aria-labelledby="name-teal">
+        <div class="hero">
+          <img src="png/teal-128.png" width="128" height="128" alt="Teal / Cyan icon at 128px">
+        </div>
+        <div class="body">
+          <h2 id="name-teal">Teal / Cyan</h2>
+          <p class="note">Fresh, terminal-ish</p>
+          <div class="sizes">
+            <div class="size-group">
+              <span class="size-label">Light</span>
+              <span class="strip light"><img src="png/teal-48.png" width="48" height="48" alt=""><img src="png/teal-32.png" width="32" height="32" alt=""><img src="png/teal-16.png" width="16" height="16" alt=""></span>
+            </div>
+            <div class="size-group">
+              <span class="size-label">Dark</span>
+              <span class="strip dark"><img src="png/teal-48.png" width="48" height="48" alt=""><img src="png/teal-32.png" width="32" height="32" alt=""><img src="png/teal-16.png" width="16" height="16" alt=""></span>
+            </div>
+          </div>
+          <dl class="swatches">
+            <div><dt>Top</dt><dd><span class="chip" style="background: linear-gradient(#67e8f9, #22d3ee)"></span>#67e8f9 → #22d3ee</dd></div>
+            <div><dt>Bottom</dt><dd><span class="chip" style="background: linear-gradient(#06b6d4, #0891b2)"></span>#06b6d4 → #0891b2</dd></div>
+            <div><dt>Face</dt><dd><span class="chip" style="background: linear-gradient(#fff, #cffafe)"></span>#ffffff → #cffafe</dd></div>
+            <div><dt>Shadow</dt><dd><span class="chip" style="background: #164e63"></span>#164e63</dd></div>
+          </dl>
+        </div>
+      </article>
+
+      <article class="card" aria-labelledby="name-graphite">
+        <div class="hero">
+          <img src="png/graphite-128.png" width="128" height="128" alt="Graphite Mono icon at 128px">
+        </div>
+        <div class="body">
+          <h2 id="name-graphite">Graphite Mono</h2>
+          <p class="note">Neutral, monochrome toolbar</p>
+          <div class="sizes">
+            <div class="size-group">
+              <span class="size-label">Light</span>
+              <span class="strip light"><img src="png/graphite-48.png" width="48" height="48" alt=""><img src="png/graphite-32.png" width="32" height="32" alt=""><img src="png/graphite-16.png" width="16" height="16" alt=""></span>
+            </div>
+            <div class="size-group">
+              <span class="size-label">Dark</span>
+              <span class="strip dark"><img src="png/graphite-48.png" width="48" height="48" alt=""><img src="png/graphite-32.png" width="32" height="32" alt=""><img src="png/graphite-16.png" width="16" height="16" alt=""></span>
+            </div>
+          </div>
+          <dl class="swatches">
+            <div><dt>Top</dt><dd><span class="chip" style="background: linear-gradient(#e2e8f0, #cbd5e1)"></span>#e2e8f0 → #cbd5e1</dd></div>
+            <div><dt>Bottom</dt><dd><span class="chip" style="background: linear-gradient(#94a3b8, #64748b)"></span>#94a3b8 → #64748b</dd></div>
+            <div><dt>Face</dt><dd><span class="chip" style="background: linear-gradient(#fff, #f1f5f9)"></span>#ffffff → #f1f5f9</dd></div>
+            <div><dt>Shadow</dt><dd><span class="chip" style="background: #0f172a"></span>#0f172a</dd></div>
+          </dl>
+        </div>
+      </article>
+  </main>
+  <footer>Source SVGs: <code>design/icon-*.svg</code> · PNG previews: <code>design/png/</code></footer>
+</body>
+</html>

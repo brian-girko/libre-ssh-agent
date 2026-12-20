@@ -2,16 +2,16 @@
   <title id="title">Raised Diamond Shield</title>
   <defs>
     <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#a9c9fb"/>
-      <stop offset="1" stop-color="#8ab4f8"/>
+      <stop offset="0" stop-color="#fda4af"/>
+      <stop offset="1" stop-color="#fb7185"/>
     </linearGradient>
     <linearGradient id="bottom" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#7aa5f2"/>
-      <stop offset="1" stop-color="#5d8fe9"/>
+      <stop offset="0" stop-color="#e11d48"/>
+      <stop offset="1" stop-color="#be123c"/>
     </linearGradient>
     <linearGradient id="face" gradientUnits="userSpaceOnUse" x1="0" y1="34" x2="0" y2="95">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#cfe2ff"/>
+      <stop offset="1" stop-color="#ffe4e6"/>
     </linearGradient>
     <clipPath id="gem">
       <rect x="21" y="21" width="86" height="86" rx="10" transform="rotate(45 64 64)"/>
@@ -29,12 +29,12 @@
     <!-- crown (top half) catches the light -->
     <path d="M0 0H128V64L64 20L0 64Z" fill="url(#top)"/>
     <!-- one darker lower facet -->
-    <path d="M128 64L64 128L0 64H64Z" fill="#0b2a5e" opacity="0.10"/>
+    <path d="M128 64L64 128L0 64H64Z" fill="#4c0519" opacity="0.10"/>
     <!-- table facet echoing the diamond, kept faint so the mark stays in charge -->
     <path d="M64 30L90 64L64 98L38 64Z" fill="#ffffff" opacity="0.07"/>
     <!-- raised shield with keyhole cutout: single soft shadow, clean white face -->
     <g transform="translate(0 3)" mask="url(#cut)" opacity="0.22">
-      <use href="#mark" fill="#0d2247"/>
+      <use href="#mark" fill="#4c0519"/>
     </g>
     <g mask="url(#cut)">
       <use href="#mark" fill="url(#face)"/>

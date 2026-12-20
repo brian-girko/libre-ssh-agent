@@ -89,25 +89,42 @@ other host access. There is no extra binary to download, sign, or install.
   dedicated confirmation window showing the key name, fingerprint, signature
   algorithm, and (when OpenSSH reports it) the destination host key. For a
   password-protected key, the confirmation window also asks for the key
-  password; a missing or wrong password keeps the request pending for retry,
-  and session grants are not offered for such keys because each signing use
-  requires the password.
+  password; a missing or wrong password keeps the request pending for retry.
+  Allow once and Reject discard the password and decrypted key immediately. A
+  timed or session approval keeps the decrypted signing key in worker memory
+  only for that grant's lifetime, so later uses covered by the grant need
+  neither a prompt nor the key password. The password itself is never stored.
 - Restricts which keys are advertised per SSH connection using the
   `session-bind@openssh.com` host binding (see below). Connections without a
   verified destination still open the picker so you can choose their keys.
 - Approval choices:
   - **Reject** (the safe default; focused when the prompt opens).
   - **Allow once**.
+  - **Allow this key for 5 minutes, 15 minutes, 1 hour, or 4 hours** — a timed
+    grant that skips further prompts for that key for **any local application**
+    until the chosen period ends. The period starts after the approved
+    signature is produced. Locking the vault, revoking grants, deleting the
+    key, or restarting Chrome/the worker/native host ends it early. Expiry is
+    enforced by the worker against a monotonic deadline, so changing the system
+    clock does not extend it. See the limitation below.
   - **Allow this key for this session** — skips further prompts for that key for
     **any local application** until you lock the vault, revoke grants, or
     Chrome/extension restarts. See the limitation below.
 - Denies on timeout (60 seconds), window close, client disconnect, vault lock,
   worker restart, or native-host disconnect. Closing the window with requests
   queued denies all of them.
-- While locked, private key material is cleared from worker memory, identity
-  requests return an empty list, and sign requests fail without opening a prompt.
+- While locked, private key material is cleared from worker memory but the
+  agent socket remains available. An identity or signing request arriving while
+  a vault exists opens one unlock popup and waits while you unlock. After a
+  successful unlock, the waiting request continues automatically to the normal
+  destination picker or signing confirmation; unlocking never approves a
+  request by itself. Waiting consumes the request's normal 60-second signing or
+  120-second identity-request lifetime, so a slow unlock may require a retry.
+  Multiple requests share the popup. Closing the popup refuses its waiting
+  requests; closing it does not open it again in a loop, though a later new
+  request can. Requests arriving when no vault exists still receive no keys.
   Remembered destination mappings and agent settings remain visible and
-  editable on the Settings page.
+  editable on the Settings page while locked.
 - Optionally reads the vault master password and password-protected key
   passwords from the
   [KeePassHelper](https://webextension.org/listing/keepass-helper.html) browser
@@ -134,11 +151,12 @@ or equivalent). Therefore, with no helper component:
 - The confirmation window cannot show which executable or terminal is asking.
   It shows the key, fingerprint, signature type, and a reminder to approve only
   an action you started.
-- **Allow this key for this session** is necessarily scoped to the key, not to
-  an app. It lets any process running as your OS user sign with that key without
-  a prompt until you lock, revoke, or restart Chrome. The side panel lists active
-  grants and can revoke them; the confirmation prompt explains this before you
-  click it.
+- Timed and session grants are necessarily scoped to the key, not to an app.
+  They let any process running as your OS user sign with that key without a
+  prompt until the timer ends (timed grants) or until you lock, revoke, or
+  restart Chrome (session grants). The side panel lists active grants with their
+  remaining time and can revoke them; the confirmation prompt explains this
+  before you click it.
 
 Socket permissions still stop other OS users from connecting, but they cannot
 distinguish among processes running as you. If you need per-executable approval,
@@ -202,8 +220,12 @@ Newest first, Oldest first, and Key type. The chosen sort is saved in
 `chrome.storage.local` for this browser profile and restored the next time the
 picker opens; the filter is not saved. Selections survive filtering and
 sorting, and the summary warns when selected keys are hidden by the filter.
-Rows toggle with a click, Space, or Enter; arrow keys, Home/End, and typing a
-key's name move focus without changing the selection. The picker's compact list
+Rows toggle with a click or Space, and pressing Enter on a key row or in
+**Filter keys** sends the selected keys. Arrow keys, Home/End, and typing a
+key's name move focus without changing the selection. Opening the picker focuses
+the first selected key, or the first key when nothing is preselected, so those
+keys work immediately. Press Ctrl+F or Cmd+F anywhere in the picker to focus
+**Filter keys** and select any existing query. The picker's compact list
 is a modified fork of
 [`list-view`](https://github.com/lunu-bounir/list-view) v0.2.1 under MPL-2.0;
 see `third_party/list-view/UPSTREAM.md` and `LICENSE`.
@@ -311,7 +333,7 @@ Agent and destination selection settings, including the list of remembered
 destinations and their **Rename** and **Forget** actions, live on this Settings
 page. They are plaintext local metadata, so the page can view and change them
 while private keys are locked. Only creating a vault is required first. The
-side panel is reserved for the Agent status, session grants, and keys. The
+side panel is reserved for the Agent status, active grants, and keys. The
 **Vault security** section lets you enable or disable the 15-minute
 auto-lock without unlocking the vault; it is off by default, so the vault stays
 unlocked until you lock it or close Chrome. The Settings page is opened in its
@@ -407,7 +429,7 @@ Then:
    When `ssh` connects to a destination that isn't remembered yet, a destination
    window lists your keys: choose which ones that host may see (and tick "Remember
    this selection" to map it to the server's host key for next time). Each signature then opens a confirmation
-   window unless a session grant is active. Open the **Settings** page to
+   window unless an active timed or session grant covers the key. Open the **Settings** page to
    rename or forget remembered servers, change selection behavior, configure the
    SSH agent socket path, or configure a KeePassHelper extension ID.
 
@@ -416,7 +438,10 @@ worker connected to native-client. Closing Chrome, reloading the extension, or
 an agent failure removes or retires the socket; the worker reconnects and
 restarts the native agent automatically (backoff plus a 30-second alarm
 fallback). If Chrome was killed hard, a stale socket file is replaced at the
-next start only after a connection probe confirms nobody is listening.
+next start only after a connection probe confirms nobody is listening. Locking
+the vault does not remove the socket or stop the agent; it only withholds key
+material and triggers the unlock popup when a client asks for keys or a
+signature.
 
 On first start each browser profile generates one unique socket path and reuses
 it across restarts. This lets multiple Chrome profiles run the extension side by
@@ -497,6 +522,10 @@ does not touch the stored key record in Chrome. Remove the extension from
   no host permissions, and no `externally_connectable` entries.
 - The session-grant key is the key id. It lives only in service-worker memory and
   is cleared on lock, revoke, key deletion, agent disconnect, or worker restart.
+  For a password-protected key, the decrypted signing key is cached only while
+  its session or timed grant is active and is cleared when that grant expires,
+  is revoked, its key is deleted, the vault locks, the agent disconnects, the
+  vault is replaced, or the worker restarts. It is never persisted.
 
 **Out of scope:** same-user malware, debuggers, keyloggers, browser profile
 theft, or an attacker who knows the master password are not prevented. A
@@ -574,8 +603,9 @@ Edit `icon.svg`, not the generated PNGs.
   verification failures opening the unbound picker, forwarding refusal,
   remembered-destination quiet listing when prompts are off, the unbound
   picker, `offer-all`, and `none` policies, policy-change sign enforcement, lock
-  clearing selections, temporary password-protected key signing (missing and
-  wrong passwords, no persistent unlock state, no session grant),
+  clearing selections, password-protected key signing (missing and wrong
+  passwords, no persistent unlock state, allow-once without caching, session
+  and timed grants with in-memory key caching, and cleanup on revoke/expiry),
   disconnect/close cancellation, labels, forgetting destinations, and
   options-page-only encrypted backup export/restore (including failed-restore
   isolation, full storage replacement, session locking, and state broadcasts).

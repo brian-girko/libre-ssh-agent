@@ -21,6 +21,7 @@ import {
   HostMappingView,
   IdentityKey,
   isRecord,
+  isTimedGrantMinutes,
   PrivateKeyExportAuthorization,
   PrivateKeyExportResult,
   PRIVATE_KEY_EXPORT_TTL_MS,
@@ -148,6 +149,25 @@ interface PendingSign extends SignWork {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface HeldUnlockBase {
+  id: string;
+  connectionId: string;
+  deadline: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface HeldUnlockList extends HeldUnlockBase {
+  kind: 'list';
+  message: AgentListRequest;
+}
+
+interface HeldUnlockSign extends HeldUnlockBase {
+  kind: 'sign';
+  message: AgentSignRequest;
+}
+
+type HeldUnlockRequest = HeldUnlockList | HeldUnlockSign;
+
 interface VerifiedHost {
   fingerprint: string;
   keyType: string;
@@ -182,7 +202,25 @@ let confirmWindowId: number | null = null;
 let confirmOpening: Promise<void> | null = null;
 const closingWindows = new Set<number>();
 
+// Requests that arrived while the vault was locked wait for one unlock window.
+// Waiting uses the request's normal lifetime; it does not add a second timeout.
+const heldUnlockRequests = new Map<string, HeldUnlockRequest>();
+let unlockWindowId: number | null = null;
+let unlockWindowOpening: Promise<void> | null = null;
+
 const sessionGrants = new Map<string, SessionGrantInfo>();
+// Decrypted signing keys for password-protected key grants. Unlike the
+// unprotected keys loaded at unlock, these entries exist only while their grant
+// is active and are removed whenever that grant ends.
+const grantSigningKeys = new Map<string, SigningKey>();
+
+// Timed grants are enforced with a monotonic deadline, never by comparing the
+// wall clock. The wall-clock value in SessionGrantInfo is only for display.
+interface GrantDeadline {
+  deadline: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+const grantDeadlines = new Map<string, GrantDeadline>();
 
 interface PrivateKeyExportTicket {
   keyId: string;
@@ -497,7 +535,82 @@ function publicInfo(key: StoredKey): PublicKeyInfo {
   };
 }
 
+function armGrantTimer(keyId: string, entry: GrantDeadline): void {
+  const remaining = entry.deadline - performance.now();
+  entry.timer = setTimeout(() => {
+    if (grantDeadlines.get(keyId) !== entry) return;
+    if (performance.now() < entry.deadline) {
+      // Timers may fire slightly early. Keep the grant until its actual
+      // monotonic deadline instead of treating an early callback as expiry.
+      armGrantTimer(keyId, entry);
+      return;
+    }
+    deleteGrant(keyId, true);
+  }, Math.max(1, Math.ceil(remaining)));
+}
+
+function deleteGrant(keyId: string, notify: boolean): boolean {
+  const entry = grantDeadlines.get(keyId);
+  if (entry) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    grantDeadlines.delete(keyId);
+  }
+  grantSigningKeys.delete(keyId);
+  const removed = sessionGrants.delete(keyId);
+  if (removed && notify) broadcast({ type: 'agent:state-changed' });
+  return removed;
+}
+
+function clearAllGrants(): void {
+  for (const entry of grantDeadlines.values()) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+  }
+  grantDeadlines.clear();
+  grantSigningKeys.clear();
+  sessionGrants.clear();
+}
+
+function expireDueGrants(): void {
+  const now = performance.now();
+  for (const [keyId, entry] of grantDeadlines) {
+    if (now >= entry.deadline) deleteGrant(keyId, true);
+  }
+}
+
+function grantIsActive(keyId: string): boolean {
+  const grant = sessionGrants.get(keyId);
+  if (!grant) return false;
+  if (grant.expiresAt === null) return true;
+  const entry = grantDeadlines.get(keyId);
+  if (!entry || performance.now() >= entry.deadline) {
+    deleteGrant(keyId, true);
+    return false;
+  }
+  return true;
+}
+
+function setGrant(keyId: string, keyName: string, durationMs?: number, cachedSigningKey?: SigningKey): void {
+  deleteGrant(keyId, false);
+  if (cachedSigningKey) grantSigningKeys.set(keyId, cachedSigningKey);
+  const grantedAt = Date.now();
+  sessionGrants.set(keyId, {
+    keyId,
+    keyName,
+    grantedAt,
+    expiresAt: durationMs === undefined ? null : grantedAt + durationMs,
+  });
+  if (durationMs !== undefined) {
+    const entry: GrantDeadline = {
+      deadline: performance.now() + durationMs,
+      timer: null,
+    };
+    grantDeadlines.set(keyId, entry);
+    armGrantTimer(keyId, entry);
+  }
+}
+
 function grantList(): SessionGrantInfo[] {
+  expireDueGrants();
   return [...sessionGrants.values()].sort((a, b) => a.grantedAt - b.grantedAt);
 }
 
@@ -567,7 +680,9 @@ async function importBackup(password: string, fileText: string): Promise<null> {
   }
   return withVaultGate(() => withPreferencesGate(async () => {
     // Cancel any active session, pending approvals, and temporary grants
-    // before replacing the data they refer to.
+    // before replacing the data they refer to. Requests waiting for an unlock
+    // belong to the old vault and must not resume against the imported one.
+    failAllHeldUnlockRequests(true);
     doLock();
     await chrome.storage.local.set({
       [VAULT_STORAGE_KEY]: payload.vault,
@@ -584,7 +699,7 @@ function doLock(): void {
   clearAutoLock();
   session = null;
   clearExportTickets();
-  sessionGrants.clear();
+  clearAllGrants();
   selectionByConnection.clear();
   denyAllPending('locked');
   denyAllSelections('locked');
@@ -838,8 +953,9 @@ async function unlockVault(password: string): Promise<null> {
     session = { masterKey, signingKeys };
     autoLockEnabled = (await loadPreferences()).autoLockEnabled;
     armAutoLock();
-    sessionGrants.clear();
+    clearAllGrants();
     broadcast({ type: 'agent:state-changed' });
+    await resumeHeldUnlockRequests();
     return null;
   });
 }
@@ -1022,7 +1138,7 @@ async function deleteKey(id: string): Promise<null> {
     await writeRecord({ ...record, keys, hostMappings });
     clearExportTickets();
     if (session) session.signingKeys.delete(id);
-    sessionGrants.delete(id);
+    deleteGrant(id, false);
     if (pendingQueue.some((item) => item.keyId === id)) {
       denyAllPending('key-removed');
     }
@@ -1146,7 +1262,7 @@ async function cancelPrivateKeyExport(token: string): Promise<null> {
 }
 
 async function revokeSessionGrants(): Promise<null> {
-  sessionGrants.clear();
+  clearAllGrants();
   broadcast({ type: 'agent:state-changed' });
   return null;
 }
@@ -1282,6 +1398,179 @@ function ensureConfirmWindow(): void {
   })();
 }
 
+function heldUnlockKey(kind: HeldUnlockRequest['kind'], id: string): string {
+  return `${kind}:${id}`;
+}
+
+function sendHeldUnlockFailure(item: HeldUnlockRequest): void {
+  if (item.kind === 'list') {
+    postIdentities(item.id, []);
+  } else {
+    transport.postToAgent({ type: 'sign-response', id: item.id, ok: false, reason: 'locked' });
+  }
+}
+
+function closeUnlockWindow(): void {
+  const id = unlockWindowId;
+  unlockWindowId = null;
+  if (id != null) removeWindowExternally(id);
+}
+
+function removeHeldUnlockRequest(key: string, respond: boolean): boolean {
+  const item = heldUnlockRequests.get(key);
+  if (!item) return false;
+  heldUnlockRequests.delete(key);
+  clearTimeout(item.timer);
+  if (respond) sendHeldUnlockFailure(item);
+  if (heldUnlockRequests.size === 0) closeUnlockWindow();
+  return true;
+}
+
+function failAllHeldUnlockRequests(respond: boolean): void {
+  const items = [...heldUnlockRequests.values()];
+  heldUnlockRequests.clear();
+  for (const item of items) {
+    clearTimeout(item.timer);
+    if (respond) sendHeldUnlockFailure(item);
+  }
+  closeUnlockWindow();
+}
+
+function ensureUnlockWindow(): void {
+  if (unlockWindowId != null) {
+    chrome.windows.update(unlockWindowId, { focused: true }).catch(() => {});
+    return;
+  }
+  if (unlockWindowOpening) return;
+  unlockWindowOpening = (async () => {
+    try {
+      const url = `${chrome.runtime.getURL(SIDE_PANEL_PAGE)}?unlock=1`;
+      const win = await chrome.windows.create({
+        url,
+        type: 'popup',
+        width: 420,
+        height: 620,
+        focused: true,
+      });
+      const windowId = win?.id;
+      if (windowId == null) throw new Error('unlock window has no id');
+      if (heldUnlockRequests.size === 0 || session) {
+        removeWindowExternally(windowId);
+        return;
+      }
+      unlockWindowId = windowId;
+    } catch (error) {
+      console.error('[ssh-agent] could not open unlock window:', error instanceof Error ? error.message : error);
+      failAllHeldUnlockRequests(true);
+    } finally {
+      unlockWindowOpening = null;
+    }
+  })();
+}
+
+function addHeldUnlockRequest(item: Omit<HeldUnlockRequest, 'timer'>): void {
+  const key = heldUnlockKey(item.kind, item.id);
+  if (Date.now() >= item.deadline) {
+    sendHeldUnlockFailure(item as HeldUnlockRequest);
+    return;
+  }
+  // A duplicate id is not a second native request; fail the stale entry so it
+  // cannot linger without a response and let the newest request replace it.
+  if (heldUnlockRequests.has(key)) removeHeldUnlockRequest(key, true);
+  const entry = {
+    ...item,
+    timer: null as unknown as ReturnType<typeof setTimeout>,
+  } as HeldUnlockRequest;
+  entry.timer = setTimeout(() => {
+    if (heldUnlockRequests.get(key) !== entry) return;
+    removeHeldUnlockRequest(key, true);
+  }, Math.max(1, item.deadline - Date.now()));
+  heldUnlockRequests.set(key, entry);
+  ensureUnlockWindow();
+}
+
+async function holdLockedListRequest(
+  message: AgentListRequest,
+  connectionId: string,
+  deadline: number,
+): Promise<void> {
+  const stored = await readStoredVaultState();
+  if (session) {
+    await handleListRequest(message, { deadline, skipLockHold: true });
+    return;
+  }
+  if (stored.kind !== 'record' && stored.kind !== 'legacy') {
+    selectionByConnection.set(connectionId, new Set());
+    postIdentities(message.id, []);
+    return;
+  }
+  addHeldUnlockRequest({
+    kind: 'list',
+    id: message.id,
+    connectionId,
+    message,
+    deadline,
+  });
+}
+
+async function holdLockedSignRequest(
+  message: AgentSignRequest,
+  connectionId: string,
+  deadline: number,
+  replyFailure: (reason: string) => void,
+): Promise<void> {
+  const stored = await readStoredVaultState();
+  if (session) {
+    await handleSignRequest(message, { deadline, skipLockHold: true });
+    return;
+  }
+  if (stored.kind !== 'record' && stored.kind !== 'legacy') {
+    replyFailure('locked');
+    return;
+  }
+  addHeldUnlockRequest({
+    kind: 'sign',
+    id: message.id,
+    connectionId,
+    message,
+    deadline,
+  });
+}
+
+async function resumeHeldUnlockRequests(): Promise<void> {
+  closeUnlockWindow();
+  if (!session) return;
+  const items = [...heldUnlockRequests.values()];
+  heldUnlockRequests.clear();
+  for (const item of items) clearTimeout(item.timer);
+  for (const item of items) {
+    if (Date.now() >= item.deadline) {
+      sendHeldUnlockFailure(item);
+      continue;
+    }
+    try {
+      if (item.kind === 'list') {
+        await handleListRequest(item.message, { deadline: item.deadline, skipLockHold: true });
+      } else {
+        await handleSignRequest(item.message, { deadline: item.deadline, skipLockHold: true });
+      }
+    } catch (error) {
+      console.error('[ssh-agent] could not resume locked request:', error instanceof Error ? error.message : error);
+      sendHeldUnlockFailure(item);
+    }
+  }
+}
+
+function cancelHeldUnlockRequest(kind: HeldUnlockRequest['kind'], id: string): void {
+  removeHeldUnlockRequest(heldUnlockKey(kind, id), false);
+}
+
+function cancelHeldUnlockRequestsForConnection(connectionId: string): void {
+  for (const item of [...heldUnlockRequests.values()]) {
+    if (item.connectionId === connectionId) cancelHeldUnlockRequest(item.kind, item.id);
+  }
+}
+
 function activateNext(): void {
   if (activeRequestId != null) {
     notifyConfirmPage();
@@ -1318,7 +1607,9 @@ function expirePending(id: string): void {
   removePending(id, 'timeout', true);
 }
 
-async function approveSignWork(work: SignWork, allowSession: boolean, signingKey: SigningKey): Promise<void> {
+type GrantChoice = 'none' | 'session' | { durationMs: number };
+
+async function approveSignWork(work: SignWork, grantChoice: GrantChoice, signingKey: SigningKey): Promise<void> {
   const current = session;
   if (!current) {
     transport.postToAgent({ type: 'sign-response', id: work.id, ok: false, reason: 'locked' });
@@ -1348,17 +1639,18 @@ async function approveSignWork(work: SignWork, allowSession: boolean, signingKey
     };
     if (!transport.postToAgent(response)) return;
     touchVault();
-    if (allowSession && !work.passphraseProtected && !sessionGrants.has(work.keyId)) {
+    if (grantChoice !== 'none' && !grantIsActive(work.keyId)) {
       // Native-client does not expose a trustworthy local process identity.
-      // A session grant therefore applies to this key for any local
-      // application until lock, revoke, or restart. Password-protected keys
-      // never receive a session grant because each signing use requires the
-      // key password.
-      sessionGrants.set(work.keyId, {
-        keyId: work.keyId,
-        keyName: work.keyName,
-        grantedAt: Date.now(),
-      });
+      // A reusable grant therefore applies to this key for any local
+      // application, until lock/revoke/restart (session) or until its deadline
+      // (timed). For password-protected keys, retain the already-decrypted
+      // signing key only for as long as this grant exists.
+      const cachedKey = work.passphraseProtected ? signingKey : undefined;
+      if (grantChoice === 'session') {
+        setGrant(work.keyId, work.keyName, undefined, cachedKey);
+      } else {
+        setGrant(work.keyId, work.keyName, grantChoice.durationMs, cachedKey);
+      }
       broadcast({ type: 'agent:state-changed' });
     }
   } catch (error) {
@@ -1442,14 +1734,21 @@ async function unlockKeyForSign(
   }
 }
 
-async function decide(requestId: string, decision: ConfirmDecision, keyPassword?: string): Promise<null> {
+async function decide(requestId: string, decision: ConfirmDecision, keyPassword?: string, grantDurationMinutes?: unknown): Promise<null> {
   if (activeRequestId !== requestId) {
     fail('inactive-request', 'This request is no longer waiting for approval.');
   }
   const index = pendingQueue.findIndex((item) => item.id === requestId);
   if (index < 0) fail('inactive-request', 'This request is no longer waiting for approval.');
-  if (decision !== 'allow-once' && decision !== 'allow-session' && decision !== 'reject') {
+  if (decision !== 'allow-once' && decision !== 'allow-session' && decision !== 'allow-timed' && decision !== 'reject') {
     fail('invalid-decision', 'Unknown approval choice.');
+  }
+  let timedGrantMs: number | undefined;
+  if (decision === 'allow-timed') {
+    if (!isTimedGrantMinutes(grantDurationMinutes)) {
+      fail('invalid-duration', 'Choose a valid approval duration.');
+    }
+    timedGrantMs = grantDurationMinutes * 60_000;
   }
   const request = pendingQueue[index];
   if (decision === 'reject') {
@@ -1462,14 +1761,11 @@ async function decide(requestId: string, decision: ConfirmDecision, keyPassword?
   }
   const current = session;
   if (!current) fail('vault-locked', 'Unlock the vault first.');
-  const allowSession = decision === 'allow-session';
-  if (request.passphraseProtected && allowSession) {
-    fail('invalid-decision', 'Session grants are not available for password-protected keys.');
-  }
   let signingKey: SigningKey | undefined;
   if (request.passphraseProtected) {
-    // Unwrap only for this signature. The password and decrypted key are not
-    // stored or cached; wrong passwords leave the request pending for retry.
+    // Unwrap for this signature. The password itself is never stored; reusable
+    // approvals cache only the decrypted signing key until the grant ends.
+    // Wrong passwords leave the request pending for retry.
     const record = await loadRecordForUpdate();
     signingKey = await unlockKeyForSign(current, record, request, keyPassword);
     if (session !== current || activeRequestId !== requestId || !pendingQueue.includes(request)) {
@@ -1487,7 +1783,12 @@ async function decide(requestId: string, decision: ConfirmDecision, keyPassword?
   }
   pendingQueue.splice(currentIndex, 1);
   clearTimeout(request.timer);
-  await approveSignWork(request, allowSession, signingKey);
+  const grantChoice: GrantChoice = decision === 'allow-session'
+    ? 'session'
+    : decision === 'allow-timed'
+      ? { durationMs: timedGrantMs as number }
+      : 'none';
+  await approveSignWork(request, grantChoice, signingKey);
   // Keep activeRequestId occupied while signing; if lock/window-close cleared
   // it, activateNext still does the right thing for whatever remains queued.
   activeRequestId = null;
@@ -1592,6 +1893,7 @@ function beginSelection(
   host: VerifiedHost | null,
   candidates: StoredKey[],
   mapping: HostMapping | undefined,
+  deadline: number,
 ): void {
   // A connection only gets one prompt; a stale one is denied first, and any
   // previous key selection is suspended until the new prompt is answered.
@@ -1619,11 +1921,11 @@ function beginSelection(
         ? 'This is a forwarded agent connection. The server at the far end of the SSH chain chooses what to sign, so allow keys only if you trust it.'
         : null,
     rememberDefault: false,
-    expiresAt: Date.now() + SELECT_TIMEOUT_MS,
+    expiresAt: deadline,
     timer: setTimeout(() => {
       const pending = pendingSelections.get(id);
       if (pending && !pending.settled) settleSelection(pending, []);
-    }, SELECT_TIMEOUT_MS),
+    }, Math.max(0, deadline - Date.now())),
     windowId: null,
     opening: null,
     settled: false,
@@ -1701,12 +2003,31 @@ async function decideSelection(requestId: string, keyIds: string[], remember: bo
 
 const ID_PATTERN = /^[a-f0-9]{32}$/;
 
-async function handleListRequest(message: AgentListRequest): Promise<void> {
+interface AgentRequestOptions {
+  deadline?: number;
+  skipLockHold?: boolean;
+}
+
+async function handleListRequest(message: AgentListRequest, options: AgentRequestOptions = {}): Promise<void> {
   if (typeof message.id !== 'string' || !ID_PATTERN.test(message.id)) return;
   const connectionId = typeof message.connectionId === 'string' ? message.connectionId : '';
+  if (!CONNECTION_PATTERN.test(connectionId)) {
+    postIdentities(message.id, []);
+    return;
+  }
+  const deadline = options.deadline ?? Date.now() + SELECT_TIMEOUT_MS;
   const current = session;
-  if (!CONNECTION_PATTERN.test(connectionId) || !current) {
-    if (CONNECTION_PATTERN.test(connectionId)) selectionByConnection.set(connectionId, new Set());
+  if (!current) {
+    if (options.skipLockHold) {
+      selectionByConnection.set(connectionId, new Set());
+      postIdentities(message.id, []);
+      return;
+    }
+    await holdLockedListRequest(message, connectionId, deadline);
+    return;
+  }
+  if (Date.now() >= deadline) {
+    selectionByConnection.set(connectionId, new Set());
     postIdentities(message.id, []);
     return;
   }
@@ -1752,7 +2073,12 @@ async function handleListRequest(message: AgentListRequest): Promise<void> {
       postIdentities(message.id, identitiesFor(available));
       return;
     }
-    beginSelection(message.id, connectionId, null, available.slice(), undefined);
+    if (Date.now() >= deadline) {
+      selectionByConnection.set(connectionId, new Set());
+      postIdentities(message.id, []);
+      return;
+    }
+    beginSelection(message.id, connectionId, null, available.slice(), undefined, deadline);
     return;
   }
 
@@ -1774,14 +2100,20 @@ async function handleListRequest(message: AgentListRequest): Promise<void> {
     return;
   }
 
-  beginSelection(message.id, connectionId, host, candidates, mapping);
+  if (Date.now() >= deadline) {
+    selectionByConnection.set(connectionId, new Set());
+    postIdentities(message.id, []);
+    return;
+  }
+  beginSelection(message.id, connectionId, host, candidates, mapping, deadline);
 }
 
-async function handleSignRequest(message: AgentSignRequest): Promise<void> {
+async function handleSignRequest(message: AgentSignRequest, options: AgentRequestOptions = {}): Promise<void> {
   if (typeof message.id !== 'string' || !ID_PATTERN.test(message.id)) return;
   const replyFailure = (reason: string): void => {
     transport.postToAgent({ type: 'sign-response', id: message.id, ok: false, reason });
   };
+  const deadline = options.deadline ?? Date.now() + SIGN_TIMEOUT_MS;
 
   if (
     typeof message.keyBlob !== 'string' || typeof message.data !== 'string' ||
@@ -1806,13 +2138,17 @@ async function handleSignRequest(message: AgentSignRequest): Promise<void> {
   }
   // Re-encode to canonical base64 before comparing with stored public blobs.
   const keyBlob = toBase64(keyBlobBytes);
+  const connectionId = typeof message.connectionId === 'string' ? message.connectionId : '';
   const current = session;
   if (!current) {
-    replyFailure('locked');
+    if (options.skipLockHold) {
+      replyFailure('locked');
+      return;
+    }
+    await holdLockedSignRequest(message, connectionId, deadline, replyFailure);
     return;
   }
 
-  const connectionId = typeof message.connectionId === 'string' ? message.connectionId : '';
   const host = await resolveHost(message.host);
   if (session !== current) {
     replyFailure('locked');
@@ -1889,24 +2225,37 @@ async function handleSignRequest(message: AgentSignRequest): Promise<void> {
     passphraseProtected: keyRequiresPassphrase(key),
   };
 
-  if (!work.passphraseProtected && sessionGrants.has(key.id)) {
-    // A session grant skips the prompt for an unprotected key until lock,
-    // revoke, or restart. Password-protected keys always require the password
-    // dialog at signing time, so they never use grants.
-    const signingKey = current.signingKeys.get(key.id);
-    if (!signingKey) {
+  if (grantIsActive(key.id)) {
+    // An active grant skips the prompt until its deadline (timed) or
+    // lock/revoke/restart (session). Unprotected keys use the session key;
+    // password-protected keys use the signing key cached for this grant.
+    const signingKey = work.passphraseProtected
+      ? grantSigningKeys.get(key.id)
+      : current.signingKeys.get(key.id);
+    if (signingKey) {
+      await approveSignWork(work, 'none', signingKey);
+      return;
+    }
+    if (work.passphraseProtected) {
+      // The grant has no usable cached key. Drop it and fall through to the
+      // normal password confirmation rather than refusing the request.
+      deleteGrant(key.id, true);
+    } else {
       replyFailure('unknown-key');
       return;
     }
-    await approveSignWork(work, false, signingKey);
-    return;
   }
 
-  const timer = setTimeout(() => expirePending(message.id), SIGN_TIMEOUT_MS);
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    replyFailure('timeout');
+    return;
+  }
+  const timer = setTimeout(() => expirePending(message.id), remaining);
   const pending: PendingSign = {
     ...work,
-    receivedAt: Date.now(),
-    expiresAt: Date.now() + SIGN_TIMEOUT_MS,
+    receivedAt: deadline - SIGN_TIMEOUT_MS,
+    expiresAt: deadline,
     timer,
   };
   pendingQueue.push(pending);
@@ -1924,18 +2273,23 @@ async function handleAgentMessage(message: AgentToExtension): Promise<void> {
     case 'cancelled': {
       if (typeof message.id === 'string' && ID_PATTERN.test(message.id)) {
         removePending(message.id, 'cancelled', false);
+        cancelHeldUnlockRequest('sign', message.id);
       }
       break;
     }
     case 'selection-cancelled': {
       // The agent stopped waiting: the client disconnected or its own timeout
       // fired. Close the prompt; the agent no longer wants an answer.
+      if (typeof message.id === 'string' && ID_PATTERN.test(message.id)) {
+        cancelHeldUnlockRequest('list', message.id);
+      }
       const selection = typeof message.id === 'string' ? pendingSelections.get(message.id) : undefined;
       if (selection) settleSelection(selection, []);
       break;
     }
     case 'connection-closed': {
       if (typeof message.connectionId === 'string') {
+        cancelHeldUnlockRequestsForConnection(message.connectionId);
         selectionByConnection.delete(message.connectionId);
         for (const selection of [...pendingSelections.values()]) {
           if (selection.connectionId === message.connectionId) settleSelection(selection, []);
@@ -1954,7 +2308,8 @@ function handleAgentDown(_reason: string): void {
   agentEpoch++;
   pendingQueue.splice(0, pendingQueue.length).forEach((item) => clearTimeout(item.timer));
   activeRequestId = null;
-  sessionGrants.clear();
+  clearAllGrants();
+  failAllHeldUnlockRequests(false);
   selectionByConnection.clear();
   denyAllSelections('agent-down');
   closeConfirmWindow();
@@ -2021,7 +2376,7 @@ async function handleConfirmRpc(message: RpcRequest): Promise<unknown> {
     case 'confirm:get-state':
       return getConfirmState();
     case 'confirm:decide':
-      return decide(message.requestId, message.decision, message.keyPassword);
+      return decide(message.requestId, message.decision, message.keyPassword, message.grantDurationMinutes);
     default:
       fail('unknown-request', 'Unknown confirmation request.');
   }
@@ -2104,6 +2459,13 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
 
 chrome.windows.onRemoved.addListener((windowId) => {
   if (closingWindows.delete(windowId)) return;
+  if (unlockWindowId === windowId) {
+    unlockWindowId = null;
+    // Closing the unlock prompt refuses all requests waiting for it. A later
+    // new request may open a fresh prompt, but this closure must not loop.
+    failAllHeldUnlockRequests(true);
+    return;
+  }
   const selectionId = selectionWindows.get(windowId);
   if (selectionId) {
     selectionWindows.delete(windowId);

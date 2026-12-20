@@ -11,7 +11,7 @@ import { argon2id } from 'hash-wasm';
 import { asBufferSource, concatBytes, fromBase64, randomBytes, toBase64, utf8Encode } from '../src/shared/bytes';
 import { APP_PREFERENCES_STORAGE_KEY, KEEPASS_HELPER_EXTENSION_IDS } from '../src/shared/keepass';
 import { inspectOpenSshPrivateKey, parseOpenSshPrivateKey } from '../src/shared/openssh';
-import { AUTO_LOCK_MS, SELECT_TIMEOUT_MS } from '../src/shared/protocol';
+import { AUTO_LOCK_MS, SELECT_TIMEOUT_MS, TIMED_GRANT_MINUTES } from '../src/shared/protocol';
 import { SSH_AGENT_SOCKET_PATH_STORAGE_KEY } from '../src/shared/agent-socket';
 
 const EXTENSION_ID = 'affjodpbclhhbmhcpdbnocaabjblbkml';
@@ -26,16 +26,31 @@ interface MockAutoLockTimer {
   cleared: boolean;
 }
 const autoLockTimers: MockAutoLockTimer[] = [];
+// Capture timed-grant timers as well. Grant expiry is also checked lazily, but
+// tests need to verify that timers are armed, re-armed, and cancelled.
+interface MockGrantTimer extends MockAutoLockTimer {
+  delay: number;
+}
+const grantTimers: MockGrantTimer[] = [];
 const realSetTimeout = globalThis.setTimeout;
 const realClearTimeout = globalThis.clearTimeout;
 (globalThis as any).setTimeout = ((handler: (...args: any[]) => void, delay?: number, ...args: any[]) => {
-  if (delay === AUTO_LOCK_MS && typeof handler === 'function') {
-    const timer: MockAutoLockTimer = {
+  const isGrantDelay = typeof handler === 'function' && (
+    (TIMED_GRANT_MINUTES as readonly number[]).some((minutes) => delay === minutes * 60_000)
+    || grantTimers.some((timer) => timer.delay === delay && !timer.cleared)
+  );
+  if (typeof handler === 'function' && (delay === AUTO_LOCK_MS || isGrantDelay)) {
+    const timer: MockGrantTimer = {
+      delay: delay ?? 0,
       run: () => handler(...args),
       cleared: false,
     };
-    autoLockTimers.push(timer);
-    return { __mockAutoLockTimer: timer };
+    // A 15-minute timed grant has the same delay as auto-lock. Track the same
+    // timer in both lists so either test can observe it without guessing which
+    // subsystem scheduled it.
+    if (delay === AUTO_LOCK_MS) autoLockTimers.push(timer);
+    if (isGrantDelay) grantTimers.push(timer);
+    return { __mockAutoLockTimer: timer, __mockGrantTimer: timer };
   }
   return realSetTimeout(handler, delay, ...args);
 }) as typeof setTimeout;
@@ -45,8 +60,23 @@ const realClearTimeout = globalThis.clearTimeout;
     timer.cleared = true;
     return;
   }
+  const grantTimer = handle && handle.__mockGrantTimer as MockGrantTimer | undefined;
+  if (grantTimer) {
+    grantTimer.cleared = true;
+    return;
+  }
   realClearTimeout(handle);
 }) as typeof clearTimeout;
+
+// Grant enforcement uses performance.now(), so advancing this offset simulates
+// elapsed time without waiting. Wall-clock Date.now() deliberately stays put.
+const realPerformanceNow = performance.now.bind(performance);
+let monotonicOffsetMs = 0;
+performance.now = () => realPerformanceNow() + monotonicOffsetMs;
+
+function activeGrantTimers(): MockGrantTimer[] {
+  return grantTimers.filter((timer) => !timer.cleared);
+}
 
 function activeAutoLockTimers(): MockAutoLockTimer[] {
   return autoLockTimers.filter((timer) => !timer.cleared);
@@ -150,6 +180,12 @@ const chromeMock: any = {
       const window = { id, ...options };
       createdWindows.push(window);
       openWindows.set(id, window);
+      return window;
+    },
+    async update(id: number, properties: any): Promise<any> {
+      const window = openWindows.get(id);
+      if (!window) throw new Error(`No window with id ${id}`);
+      Object.assign(window, properties);
       return window;
     },
     async remove(id: number): Promise<void> {
@@ -551,9 +587,11 @@ test('service worker: per-key encryption, native-client agent approvals, session
   const lockedListId = 'b'.repeat(32);
   const windowsBeforeLockedList = createdWindows.length;
   fireAgent('list-request', { id: lockedListId, connectionId: 'c0ffee02', host: null });
-  const lockedIdentities = await waitForAgentMessage((message) => message.type === 'identities' && message.id === lockedListId, 'locked identities');
-  assert.deepEqual(lockedIdentities.keys, []);
-  assert.equal(createdWindows.length, windowsBeforeLockedList, 'locked listing must not open a picker');
+  const unlockWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes('data/sidepanel/sidepanel.html?unlock=1')),
+    'unlock prompt for locked identity request',
+  );
+  assert.equal(createdWindows.length, windowsBeforeLockedList + 1, 'locked requests share one unlock window');
 
   const lockedSignId = 'c'.repeat(32);
   fireAgent('sign-request', {
@@ -565,18 +603,39 @@ test('service worker: per-key encryption, native-client agent approvals, session
     flags: 0,
     expiresAt: Date.now() + 60_000,
   });
-  const lockedSign = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === lockedSignId, 'locked sign refusal');
-  assert.equal(lockedSign.ok, false);
-  assert.equal(lockedSign.reason, 'locked');
+  await sleep(30);
+  assert.ok(!publishedAgentData().some((message) => message.type === 'identities' && message.id === lockedListId), 'locked listing must wait for unlock');
+  assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === lockedSignId), 'locked sign must wait for unlock');
+  assert.equal(createdWindows.length, windowsBeforeLockedList + 1, 'a second locked request reuses the unlock window');
   assert.equal(signConfirmWindows().length, 0);
 
-  // Wrong password fails; correct password restores keys and pending queue state.
+  // Wrong password fails and leaves both the unlock prompt and requests pending.
   error = await rpcError({ type: 'vault:unlock', password: 'not the right password' });
   assert.equal(error.code, 'invalid-password');
+  await sleep(20);
+  assert.equal(openWindows.has(unlockWindow.id), true, 'unlock window stays open after a wrong password');
+  assert.ok(!publishedAgentData().some((message) => message.type === 'identities' && message.id === lockedListId));
+
+  // A correct unlock closes the prompt and resumes both requests automatically.
   await rpcOk({ type: 'vault:unlock', password: PASSWORD });
   state = await rpcOk<any>({ type: 'ui:get-state' });
   assert.equal(state.vault.status, 'unlocked');
   assert.equal(state.keys.length, 1);
+  await waitFor(() => removedWindows.includes(unlockWindow.id), 'unlock window closed after unlock');
+  const resumedPicker = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${lockedListId}`)),
+    'resumed locked identity picker',
+  );
+  assert.ok(resumedPicker, 'unlocked identity request continues to key selection');
+  // The queued signature resumed too, but this unbound connection had not yet
+  // chosen a key, so it is refused without opening a signing confirmation.
+  const lockedSign = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === lockedSignId, 'resumed locked sign refusal');
+  assert.equal(lockedSign.ok, false);
+  assert.equal(lockedSign.reason, 'not-selected');
+  await rpcOk({ type: 'select:decide', requestId: lockedListId, keyIds: [key.id], remember: false }, 'data/select/select.html');
+  const lockedIdentities = await waitForAgentMessage((message) => message.type === 'identities' && message.id === lockedListId, 'resumed locked identities');
+  assert.deepEqual(lockedIdentities.keys.map((item: any) => item.comment), ['Test key']);
+  assert.equal(signConfirmWindows().length, 0);
 
   // Locking cleared the previous connection's key selection.
   const postLockSignId = 'd1'.repeat(16);
@@ -767,17 +826,189 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(unknownKey.reason, 'unknown-key');
   assert.equal(signConfirmWindows().length, windowsBeforeInvalid);
 
-  // Revoking grants brings the prompt back; locking clears any remaining grant.
+  // Revoking grants brings the prompt back.
   await rpcOk({ type: 'ui:revoke-session-grants' });
   state = await rpcOk<any>({ type: 'ui:get-state' });
   assert.equal(state.sessionGrants.length, 0);
+
+  // --- timed grants ---------------------------------------------------------
+  // Invalid durations must not sign, consume the prompt, or create a grant.
+  const timedWindowsBefore = signConfirmWindows().length;
+  const timedId1 = '7'.repeat(32);
+  const timedData1 = Buffer.from('timed challenge one');
+  fireAgent('sign-request', {
+    id: timedId1, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: timedData1.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  await waitFor(() => signConfirmWindows().length === timedWindowsBefore + 1, 'timed grant prompt');
+  for (const grantDurationMinutes of [undefined, 1, 10, 300, -15, 15.5, '15', null]) {
+    const invalid = await rpcError({
+      type: 'confirm:decide',
+      requestId: timedId1,
+      decision: 'allow-timed',
+      ...(grantDurationMinutes !== undefined ? { grantDurationMinutes } : {}),
+    }, 'data/confirm/confirm.html');
+    assert.equal(invalid.code, 'invalid-duration', `duration ${String(grantDurationMinutes)} must be rejected`);
+  }
+  assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === timedId1), 'invalid duration must not sign');
+  const timedStillPending = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+  assert.equal(timedStillPending.requestId, timedId1, 'invalid duration must leave the prompt pending');
+
+  // A valid 15-minute approval signs now and starts its timer after signing.
+  await rpcOk({ type: 'confirm:decide', requestId: timedId1, decision: 'allow-timed', grantDurationMinutes: 15 }, 'data/confirm/confirm.html');
+  const timedResponse1 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === timedId1, 'timed grant response');
+  assert.equal(timedResponse1.ok, true);
+  verifyEd25519Signature(publicBlob, timedData1, Buffer.from(timedResponse1.signature, 'base64'));
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 1);
+  assert.equal(state.sessionGrants[0].keyId, key.id);
+  assert.equal(state.sessionGrants[0].expiresAt, state.sessionGrants[0].grantedAt + 15 * 60_000);
+  assert.equal(activeGrantTimers().length, 1);
+  assert.equal(activeGrantTimers()[0].delay, 15 * 60_000);
+
+  const windowsAfterTimedGrant = signConfirmWindows().length;
+  const timedId2 = '8'.repeat(32);
+  const timedData2 = Buffer.from('timed challenge two');
+  fireAgent('sign-request', {
+    id: timedId2, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: timedData2.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const timedResponse2 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === timedId2, 'timed grant covered response');
+  assert.equal(timedResponse2.ok, true);
+  verifyEd25519Signature(publicBlob, timedData2, Buffer.from(timedResponse2.signature, 'base64'));
+  assert.equal(signConfirmWindows().length, windowsAfterTimedGrant, 'timed grant must not open a window before expiry');
+
+  // Expiry is enforced when a request arrives even if the timer has not run.
+  // Wall-clock time is unchanged, so only the monotonic deadline can expire it.
+  monotonicOffsetMs += 15 * 60_000;
+  const timedId3 = '9'.repeat(32);
+  fireAgent('sign-request', {
+    id: timedId3, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('after expiry').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  await waitFor(() => signConfirmWindows().length === windowsAfterTimedGrant + 1, 'prompt after timed grant expiry');
+  assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === timedId3), 'expired grant must not sign');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 0, 'expired grant must be removed');
+  assert.equal(activeGrantTimers().length, 0, 'expired grant timer must be cancelled');
+  await rpcOk({ type: 'confirm:decide', requestId: timedId3, decision: 'reject' }, 'data/confirm/confirm.html');
+
+  // A timer callback also removes the grant and rejects future automatic use.
+  const timedId4 = 'a'.repeat(32);
+  fireAgent('sign-request', {
+    id: timedId4, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('timer expiry grant').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  await waitFor(async () => (await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html'))?.requestId === timedId4, 'second timed prompt');
+  await rpcOk({ type: 'confirm:decide', requestId: timedId4, decision: 'allow-timed', grantDurationMinutes: 5 }, 'data/confirm/confirm.html');
+  const timedResponse4 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === timedId4, 'second timed grant response');
+  assert.equal(timedResponse4.ok, true);
+  assert.equal(activeGrantTimers().length, 1);
+  assert.equal(activeGrantTimers()[0].delay, 5 * 60_000);
+  monotonicOffsetMs += 5 * 60_000;
+  activeGrantTimers()[0].run();
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 0, 'timer expiry must remove the grant');
+  assert.equal(activeGrantTimers().length, 0, 'fired timer must not remain active');
+
+  const windowsBeforeExpired = signConfirmWindows().length;
+  const timedId5 = 'b'.repeat(32);
+  fireAgent('sign-request', {
+    id: timedId5, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('after timer expiry').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  await waitFor(() => signConfirmWindows().length === windowsBeforeExpired + 1, 'prompt after timer expiry');
+  assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === timedId5), 'timer-expired grant must not sign');
+  await rpcOk({ type: 'confirm:decide', requestId: timedId5, decision: 'reject' }, 'data/confirm/confirm.html');
+
+  // Revoking all grants also cancels a pending timed grant timer.
+  const timedId6 = 'c'.repeat(32);
+  fireAgent('sign-request', {
+    id: timedId6, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('revoked timed grant').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  await waitFor(async () => (await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html'))?.requestId === timedId6, 'third timed prompt');
+  await rpcOk({ type: 'confirm:decide', requestId: timedId6, decision: 'allow-timed', grantDurationMinutes: 5 }, 'data/confirm/confirm.html');
+  await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === timedId6, 'third timed grant response');
+  assert.equal(activeGrantTimers().length, 1);
+  await rpcOk({ type: 'ui:revoke-session-grants' });
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 0);
+  assert.equal(activeGrantTimers().length, 0, 'revoking must cancel timed grant timers');
+  const windowsAfterTimedTests = signConfirmWindows().length;
+
   await rpcOk({ type: 'vault:lock' });
   state = await rpcOk<any>({ type: 'ui:get-state' });
   assert.equal(state.vault.status, 'locked');
   assert.equal(storage.vault.keys[0].sealedPrivateKey.algorithm, 'aes-256-gcm');
 
-  // Re-unlock still works after locking and key deletion persists only ciphertext.
+  // Locked requests resume into signing confirmation. Cancellation and closing
+  // the unlock prompt clean up held requests without reopening in a loop.
+  await rpcOk({ type: 'ui:update-settings', settings: { unboundPolicy: 'offer-all' } }, 'data/options/options.html');
+  const cancelledSignId = 'e1'.repeat(16);
+  fireAgent('sign-request', {
+    id: cancelledSignId,
+    connectionId: conn1,
+    host: null,
+    keyBlob: keyBlobB64,
+    data: Buffer.from('cancelled while locked').toString('base64'),
+    flags: 0,
+    expiresAt: Date.now() + 60_000,
+  });
+  const cancelledUnlockWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes('data/sidepanel/sidepanel.html?unlock=1') && openWindows.has(w.id)),
+    'unlock window for cancelled sign',
+  );
+  fireAgent('cancelled', { id: cancelledSignId, reason: 'client-disconnected' });
+  await waitFor(() => removedWindows.includes(cancelledUnlockWindow.id), 'unlock window closed after cancellation');
+  assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === cancelledSignId), 'cancelled request gets no response');
+
+  const closedSignId = 'e2'.repeat(16);
+  fireAgent('sign-request', {
+    id: closedSignId,
+    connectionId: conn1,
+    host: null,
+    keyBlob: keyBlobB64,
+    data: Buffer.from('closed unlock prompt').toString('base64'),
+    flags: 0,
+    expiresAt: Date.now() + 60_000,
+  });
+  const closedUnlockWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes('data/sidepanel/sidepanel.html?unlock=1') && openWindows.has(w.id)),
+    'unlock window for closed prompt',
+  );
+  // Simulate the user closing the unlock popup.
+  openWindows.delete(closedUnlockWindow.id);
+  removedWindows.push(closedUnlockWindow.id);
+  onWindowRemovedEvent.fire(closedUnlockWindow.id);
+  const closedSign = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === closedSignId, 'sign refused by closed unlock prompt');
+  assert.equal(closedSign.ok, false);
+  assert.equal(closedSign.reason, 'locked');
+  const windowsAfterClose = createdWindows.length;
+  await sleep(30);
+  assert.equal(createdWindows.length, windowsAfterClose, 'closing the unlock prompt must not reopen it immediately');
+
+  const resumedSignId = 'e3'.repeat(16);
+  const resumedData = Buffer.from('resumed locked sign');
+  fireAgent('sign-request', {
+    id: resumedSignId,
+    connectionId: conn1,
+    host: null,
+    keyBlob: keyBlobB64,
+    data: resumedData.toString('base64'),
+    flags: 0,
+    expiresAt: Date.now() + 60_000,
+  });
+  const resumedUnlockWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes('data/sidepanel/sidepanel.html?unlock=1') && openWindows.has(w.id)),
+    'unlock window for resumed sign',
+  );
   await rpcOk({ type: 'vault:unlock', password: PASSWORD });
+  await waitFor(() => removedWindows.includes(resumedUnlockWindow.id), 'unlock window closed after resumed unlock');
+  const resumedView = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === resumedSignId ? view : null;
+  }, 'sign confirmation resumed after unlock');
+  assert.equal(resumedView.keyName, 'Test key');
+  await rpcOk({ type: 'confirm:decide', requestId: resumedSignId, decision: 'allow-once' }, 'data/confirm/confirm.html');
+  const resumedResponse = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === resumedSignId, 'signature after unlock');
+  assert.equal(resumedResponse.ok, true);
+  verifyEd25519Signature(publicBlob, resumedData, Buffer.from(resumedResponse.signature, 'base64'));
+  await rpcOk({ type: 'ui:update-settings', settings: { unboundPolicy: 'ask' } }, 'data/options/options.html');
 
   // --- destination-aware key selection -------------------------------------
   const hostA = makeHostBinding();
@@ -1308,18 +1539,14 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(protectedConfirm.passphraseProtected, true);
   assert.equal('keepassQuery' in protectedConfirm, false);
 
-  const sessionDenied = await rpcError(
-    { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-session', keyPassword: keyPassphrase },
-    'data/confirm/confirm.html',
-  );
-  assert.equal(sessionDenied.code, 'invalid-decision');
+  // Reusable choices still require the key password before creating anything.
   const missingPassword = await rpcError(
-    { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-once' },
+    { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-session' },
     'data/confirm/confirm.html',
   );
   assert.equal(missingPassword.code, 'passphrase-required');
   const wrongPassword = await rpcError(
-    { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-once', keyPassword: 'wrong key password' },
+    { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-timed', grantDurationMinutes: 15, keyPassword: 'wrong key password' },
     'data/confirm/confirm.html',
   );
   assert.equal(wrongPassword.code, 'wrong-passphrase');
@@ -1330,7 +1557,10 @@ test('service worker: per-key encryption, native-client agent approvals, session
   );
   const stillPending = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
   assert.equal(stillPending.requestId, protectedSignId);
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 0, 'wrong or missing passwords must not create a grant');
 
+  // Allow once does not cache the decrypted key.
   await rpcOk(
     { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-once', keyPassword: keyPassphrase },
     'data/confirm/confirm.html',
@@ -1342,18 +1572,18 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(protectedSigned.ok, true);
   verifyEd25519Signature(protectedPublicBlob, protectedData, Buffer.from(protectedSigned.signature, 'base64'));
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0, 'password-protected keys never receive session grants');
+  assert.equal(state.sessionGrants.length, 0);
   assert.equal('unlocked' in state.keys[0], false);
 
-  // Each use asks for the password again; the previous signature did not
-  // unlock or cache anything.
+  // The next use still asks for the password because allow-once cached nothing.
   const protectedSign2Id = 'cd'.repeat(16);
+  const protectedData2 = Buffer.from('protected challenge two');
   fireAgent('sign-request', {
     id: protectedSign2Id,
     connectionId: protectedConn,
     host: null,
     keyBlob: protectedKeyBlobB64,
-    data: Buffer.from('protected challenge two').toString('base64'),
+    data: protectedData2.toString('base64'),
     flags: 0,
     expiresAt: Date.now() + 60_000,
   });
@@ -1362,13 +1592,124 @@ test('service worker: per-key encryption, native-client agent approvals, session
     return view && view.requestId === protectedSign2Id ? view : null;
   }, 'second protected signature prompt');
   assert.equal(protectedConfirm2.passphraseProtected, true);
-  await rpcOk({ type: 'confirm:decide', requestId: protectedSign2Id, decision: 'reject' }, 'data/confirm/confirm.html');
-  const protectedRejected = await waitForAgentMessage(
-    (m) => m.type === 'sign-response' && m.id === protectedSign2Id,
-    'second protected rejection',
+
+  // Approving a session grant caches the signing key for the grant lifetime.
+  await rpcOk(
+    { type: 'confirm:decide', requestId: protectedSign2Id, decision: 'allow-session', keyPassword: keyPassphrase },
+    'data/confirm/confirm.html',
   );
-  assert.equal(protectedRejected.ok, false);
-  assert.equal(protectedRejected.reason, 'rejected');
+  const protectedSigned2 = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === protectedSign2Id,
+    'protected session granted response',
+  );
+  assert.equal(protectedSigned2.ok, true);
+  verifyEd25519Signature(protectedPublicBlob, protectedData2, Buffer.from(protectedSigned2.signature, 'base64'));
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 1);
+  assert.equal(state.sessionGrants[0].keyId, protectedKey.id);
+  assert.equal(state.sessionGrants[0].expiresAt, null);
+  assert.equal('unlocked' in state.keys[0], false);
+
+  const windowsBeforeProtectedAuto = signConfirmWindows().length;
+  const protectedSign3Id = 'ce'.repeat(16);
+  const protectedData3 = Buffer.from('protected challenge three');
+  fireAgent('sign-request', {
+    id: protectedSign3Id,
+    connectionId: protectedConn,
+    host: null,
+    keyBlob: protectedKeyBlobB64,
+    data: protectedData3.toString('base64'),
+    flags: 0,
+    expiresAt: Date.now() + 60_000,
+  });
+  const protectedSigned3 = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === protectedSign3Id,
+    'protected grant-covered response',
+  );
+  assert.equal(protectedSigned3.ok, true);
+  verifyEd25519Signature(protectedPublicBlob, protectedData3, Buffer.from(protectedSigned3.signature, 'base64'));
+  assert.equal(signConfirmWindows().length, windowsBeforeProtectedAuto, 'cached grant key must sign without another prompt');
+
+  // Revoking the grant removes the cached key: the password prompt returns.
+  await rpcOk({ type: 'ui:revoke-session-grants' });
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 0);
+  const protectedSign4Id = 'cf'.repeat(16);
+  const protectedData4 = Buffer.from('protected challenge four');
+  fireAgent('sign-request', {
+    id: protectedSign4Id,
+    connectionId: protectedConn,
+    host: null,
+    keyBlob: protectedKeyBlobB64,
+    data: protectedData4.toString('base64'),
+    flags: 0,
+    expiresAt: Date.now() + 60_000,
+  });
+  const protectedConfirm4 = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === protectedSign4Id ? view : null;
+  }, 'protected password prompt after revoke');
+  assert.equal(protectedConfirm4.passphraseProtected, true);
+
+  // A timed grant caches the key too, then expiry clears it.
+  await rpcOk(
+    { type: 'confirm:decide', requestId: protectedSign4Id, decision: 'allow-timed', grantDurationMinutes: 5, keyPassword: keyPassphrase },
+    'data/confirm/confirm.html',
+  );
+  const protectedSigned4 = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === protectedSign4Id,
+    'protected timed granted response',
+  );
+  assert.equal(protectedSigned4.ok, true);
+  verifyEd25519Signature(protectedPublicBlob, protectedData4, Buffer.from(protectedSigned4.signature, 'base64'));
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 1);
+  assert.equal(state.sessionGrants[0].expiresAt, state.sessionGrants[0].grantedAt + 5 * 60_000);
+
+  const windowsBeforeProtectedTimedAuto = signConfirmWindows().length;
+  const protectedSign5Id = 'd0'.repeat(16);
+  const protectedData5 = Buffer.from('protected timed covered');
+  fireAgent('sign-request', {
+    id: protectedSign5Id,
+    connectionId: protectedConn,
+    host: null,
+    keyBlob: protectedKeyBlobB64,
+    data: protectedData5.toString('base64'),
+    flags: 0,
+    expiresAt: Date.now() + 60_000,
+  });
+  const protectedSigned5 = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === protectedSign5Id,
+    'protected timed grant-covered response',
+  );
+  assert.equal(protectedSigned5.ok, true);
+  verifyEd25519Signature(protectedPublicBlob, protectedData5, Buffer.from(protectedSigned5.signature, 'base64'));
+  assert.equal(signConfirmWindows().length, windowsBeforeProtectedTimedAuto, 'cached timed key must sign without another prompt');
+
+  monotonicOffsetMs += 5 * 60_000;
+  const protectedSign6Id = 'd1'.repeat(16);
+  fireAgent('sign-request', {
+    id: protectedSign6Id,
+    connectionId: protectedConn,
+    host: null,
+    keyBlob: protectedKeyBlobB64,
+    data: Buffer.from('protected after timed expiry').toString('base64'),
+    flags: 0,
+    expiresAt: Date.now() + 60_000,
+  });
+  const protectedConfirm6 = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === protectedSign6Id ? view : null;
+  }, 'protected password prompt after timed expiry');
+  assert.equal(protectedConfirm6.passphraseProtected, true);
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.sessionGrants.length, 0, 'expired protected grant must be removed');
+  await rpcOk({ type: 'confirm:decide', requestId: protectedSign6Id, decision: 'reject' }, 'data/confirm/confirm.html');
+  await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === protectedSign6Id,
+    'protected expired request rejection',
+  );
+  const windowsAfterProtectedGrants = signConfirmWindows().length;
 
   // Encrypted imported keys are stored without asking for their passphrase at
   // import. They remain password-protected and use the same signing unlock path.
@@ -1752,7 +2093,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
   await rpcOk({ type: 'vault:lock' }, 'data/sidepanel/sidepanel.html');
 
   const confirmWindows = signConfirmWindows();
-  assert.equal(confirmWindows.length, windowsAfterGrant + 5, 'only the intended confirmation windows were opened');
+  assert.equal(confirmWindows.length, windowsAfterProtectedGrants, 'only the intended confirmation windows were opened');
 
   // Auto-lock is opt-in and only the options page may change it.
   const deniedAutoLock = await sendRpc(
