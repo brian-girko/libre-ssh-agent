@@ -18,6 +18,7 @@ import {
   isKeePassHelperAvailable,
   requestKeePassPassword,
 } from '../../keepass-helper';
+import { setAccessKeyLabel } from '../../access-key';
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -211,14 +212,14 @@ function errorMessage(error: unknown): string {
 }
 
 async function withButton<T>(button: HTMLButtonElement, busyLabel: string, task: () => Promise<T>): Promise<T | null> {
-  const original = button.textContent || '';
+  const original = Array.from(button.childNodes);
   button.disabled = true;
-  button.textContent = busyLabel;
+  button.replaceChildren(busyLabel);
   try {
     return await task();
   } finally {
     button.disabled = false;
-    button.textContent = original;
+    button.replaceChildren(...original);
   }
 }
 
@@ -286,7 +287,7 @@ function updateKeepassUi(): void {
     button.disabled = busy;
     const available = !button.hidden;
     button.setAttribute('aria-busy', String(busy && available));
-    button.title = busy && available ? 'Waiting for KeePassHelper…' : 'Fill from KeePassHelper';
+    button.title = busy && available ? 'Waiting for KeePassHelper… (K)' : 'Fill from KeePassHelper (K)';
     button.setAttribute('aria-label', button.title);
   }
 }
@@ -620,11 +621,11 @@ function updateGrantExpiries(): void {
 
 setInterval(updateGrantExpiries, 15_000);
 
-function makeButton(label: string, ariaLabel: string, className: string, onClick: () => void): HTMLButtonElement {
+function makeButton(label: string, ariaLabel: string, className: string, onClick: () => void, accessKey: string): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = `btn btn-small ${className}`.trim();
-  button.textContent = label;
+  setAccessKeyLabel(button, label, accessKey);
   button.setAttribute('aria-label', ariaLabel);
   button.addEventListener('click', onClick);
   return button;
@@ -674,6 +675,7 @@ function renderKeys(keys: PublicKeyInfo[]): void {
       `Copy public key for ${key.name} (Shift+click to copy private key)`,
       '',
       () => {},
+      'p',
     );
     copyButton.title = copyLabel;
     copyButton.addEventListener('click', (event) => {
@@ -685,8 +687,8 @@ function renderKeys(keys: PublicKeyInfo[]): void {
     actions.className = 'key-actions';
     actions.append(
       copyButton,
-      makeButton('Rename', `Rename ${key.name}`, '', () => openRenameDialog(key)),
-      makeButton('Delete', `Delete ${key.name}`, 'btn-quiet danger-text', () => openDeleteDialog(key)),
+      makeButton('Rename', `Rename ${key.name}`, '', () => openRenameDialog(key), 'n'),
+      makeButton('Delete', `Delete ${key.name}`, 'btn-quiet danger-text', () => openDeleteDialog(key), 't'),
     );
 
     item.append(head, fingerprint, actions);

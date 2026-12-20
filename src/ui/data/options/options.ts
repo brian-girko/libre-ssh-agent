@@ -3,6 +3,8 @@
 // KeePassHelper preferences are stored locally for the same reason.
 
 import {
+  DEFAULT_TIMED_GRANT_MINUTES,
+  isTimedGrantMinutes,
   MAX_BACKUP_FILE_BYTES,
   type AgentSettings,
   type BackupExportResult,
@@ -16,6 +18,7 @@ import {
   normalizeCustomKeepassHelperId,
   type KeepassBrowserFamily,
 } from '../../../shared/keepass';
+import { setAccessKeyLabel } from '../../access-key';
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -56,14 +59,14 @@ function setFormError(element: HTMLElement, message: string | null, input?: HTML
 }
 
 async function withButton<T>(button: HTMLButtonElement, busyLabel: string, task: () => Promise<T>): Promise<T | null> {
-  const original = button.textContent || '';
+  const original = Array.from(button.childNodes);
   button.disabled = true;
-  button.textContent = busyLabel;
+  button.replaceChildren(busyLabel);
   try {
     return await task();
   } finally {
     button.disabled = false;
-    button.textContent = original;
+    button.replaceChildren(...original);
   }
 }
 
@@ -99,6 +102,7 @@ const agentForm = byId<HTMLFormElement>('agent-settings-form');
 const settingConfirm = byId<HTMLInputElement>('setting-confirm');
 const settingForwarding = byId<HTMLInputElement>('setting-forwarding');
 const settingUnbound = byId<HTMLSelectElement>('setting-unbound');
+const settingTimedGrant = byId<HTMLSelectElement>('setting-timed-grant');
 const agentSettingsError = byId('agent-settings-error');
 const agentSettingsSave = byId<HTMLButtonElement>('agent-settings-save');
 
@@ -168,18 +172,24 @@ function normalizeUnboundPolicy(value: unknown): AgentSettings['unboundPolicy'] 
   return 'ask';
 }
 
+function normalizeTimedGrant(value: unknown): AgentSettings['timedGrantMinutes'] {
+  const minutes = typeof value === 'string' ? Number(value) : value;
+  return isTimedGrantMinutes(minutes) ? minutes : DEFAULT_TIMED_GRANT_MINUTES;
+}
+
 function applyAgentSettings(settings: Partial<AgentSettings> | null | undefined): void {
   const value = settings ?? {};
   settingConfirm.checked = value.alwaysConfirmSelection === true;
   settingForwarding.checked = value.allowForwarding === true;
   settingUnbound.value = normalizeUnboundPolicy(value.unboundPolicy);
+  settingTimedGrant.value = String(normalizeTimedGrant(value.timedGrantMinutes));
 }
 
-function makeButton(label: string, ariaLabel: string, className: string, onClick: () => void): HTMLButtonElement {
+function makeButton(label: string, ariaLabel: string, className: string, onClick: () => void, accessKey: string): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = `btn btn-small ${className}`.trim();
-  button.textContent = label;
+  setAccessKeyLabel(button, label, accessKey);
   button.setAttribute('aria-label', ariaLabel);
   button.addEventListener('click', onClick);
   return button;
@@ -218,10 +228,10 @@ function renderDestinations(mappings: HostMappingView[]): void {
     const actions = document.createElement('div');
     actions.className = 'destination-actions';
     actions.append(
-      makeButton('Rename', `Rename ${label}`, '', () => openHostDialog(mapping)),
+      makeButton('Rename', `Rename ${label}`, '', () => openHostDialog(mapping), 'n'),
       makeButton('Forget', `Forget ${label}`, 'btn-quiet danger-text', () => {
         void forgetHost(mapping);
-      }),
+      }, 'o'),
     );
 
     item.append(head, fingerprint, keys, actions);
@@ -363,7 +373,8 @@ function setImportBusy(busy: boolean): void {
   importBusy = busy;
   importSubmit.disabled = busy;
   importCancel.disabled = busy;
-  importSubmit.textContent = busy ? 'Restoring…' : 'Restore backup';
+  if (busy) importSubmit.replaceChildren('Restoring…');
+  else setAccessKeyLabel(importSubmit, 'Restore backup', 'r');
   if (busy) importDialog.setAttribute('aria-busy', 'true');
   else importDialog.removeAttribute('aria-busy');
 }
@@ -523,8 +534,8 @@ async function saveKeepassId(
   setFormError(keepassError, null, customKeepassInput);
   keepassSave.disabled = true;
   keepassReset.disabled = true;
-  const original = sourceButton.textContent || '';
-  sourceButton.textContent = busyLabel;
+  const original = Array.from(sourceButton.childNodes);
+  sourceButton.replaceChildren(busyLabel);
   try {
     await rpc<null>({ type: 'ui:update-keepass-settings', extensionId: normalized.value });
     keepassDirty = false;
@@ -536,7 +547,7 @@ async function saveKeepassId(
   } catch (error) {
     setFormError(keepassError, errorMessage(error), customKeepassInput);
   } finally {
-    sourceButton.textContent = original;
+    sourceButton.replaceChildren(...original);
     keepassSave.disabled = false;
     keepassReset.disabled = false;
   }
@@ -636,7 +647,7 @@ sshAgentPathGenerate.addEventListener('click', () => {
   });
 });
 
-for (const control of [settingConfirm, settingForwarding, settingUnbound]) {
+for (const control of [settingConfirm, settingForwarding, settingUnbound, settingTimedGrant]) {
   control.addEventListener('change', () => {
     agentDirty = true;
     setFormError(agentSettingsError, null);
@@ -649,6 +660,7 @@ agentForm.addEventListener('submit', (event) => {
     alwaysConfirmSelection: settingConfirm.checked,
     allowForwarding: settingForwarding.checked,
     unboundPolicy: normalizeUnboundPolicy(settingUnbound.value),
+    timedGrantMinutes: normalizeTimedGrant(settingTimedGrant.value),
   };
   setFormError(agentSettingsError, null);
   void withButton(agentSettingsSave, 'Saving…', async () => {

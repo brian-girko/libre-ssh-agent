@@ -3,6 +3,14 @@
 
 import type { AgentSettings, HostMapping } from '../vault/vault';
 import type { KeyAlgorithm } from './keys';
+import type { TimedGrantMinutes } from './timed-grant';
+
+export {
+  TIMED_GRANT_MINUTES,
+  DEFAULT_TIMED_GRANT_MINUTES,
+  isTimedGrantMinutes,
+} from './timed-grant';
+export type { TimedGrantMinutes } from './timed-grant';
 
 export const NATIVE_HOST_NAME = 'com.add0n.node';
 export const AGENT_SOURCE = 'ssh-agent';
@@ -16,17 +24,6 @@ export const SELECT_TIMEOUT_MS = 120_000;
 export const AUTO_LOCK_MS = 15 * 60_000;
 export const PRIVATE_KEY_EXPORT_TTL_MS = 60_000;
 export const RECONNECT_ALARM = 'agent-reconnect';
-
-// Reusable approvals may last until lock (a session grant) or for one of these
-// fixed periods. The worker validates the selected value; pages never send an
-// expiry timestamp.
-export const TIMED_GRANT_MINUTES = [5, 15, 60, 240] as const;
-export type TimedGrantMinutes = (typeof TIMED_GRANT_MINUTES)[number];
-export const DEFAULT_TIMED_GRANT_MINUTES: TimedGrantMinutes = 15;
-
-export function isTimedGrantMinutes(value: unknown): value is TimedGrantMinutes {
-  return typeof value === 'number' && (TIMED_GRANT_MINUTES as readonly number[]).includes(value);
-}
 
 export type AgentRuntimeStatus = 'connecting' | 'online' | 'offline' | 'error';
 
@@ -223,6 +220,7 @@ export interface ConfirmView {
   isForwarding: boolean;
   passphraseProtected: boolean;
   keepassHelperId: string | null;
+  timedGrantMinutes: TimedGrantMinutes;
 }
 
 export type ConfirmDecision = 'allow-once' | 'allow-session' | 'allow-timed' | 'reject';

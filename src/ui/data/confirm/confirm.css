@@ -169,59 +169,60 @@ body {
 
 .confirm-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.55rem;
+  grid-template-columns: auto auto auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0.3rem;
 }
 
 .confirm-actions .btn {
+  width: auto;
+  min-width: 0;
   min-height: 42px;
-  width: 100%;
+  padding-inline: 0.45rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
 }
 
 .btn-session {
-  grid-column: 1 / -1;
   border-color: var(--border-strong);
 }
 
-.timed-grant {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  padding-top: 0.55rem;
-  border-top: 1px solid var(--border);
+#reject-button {
+  order: 1;
 }
 
-.timed-grant label {
-  font-size: 0.86rem;
-  font-weight: 600;
+#allow-session-button {
+  order: 2;
 }
 
-.timed-grant-row {
-  display: grid;
-  grid-template-columns: minmax(7.5rem, 1fr) 2fr;
-  gap: 0.55rem;
+#allow-timed-button {
+  order: 3;
 }
 
-.timed-grant-row .btn {
-  grid-column: auto;
-}
-
-.timed-grant .hint {
-  margin: 0;
+#allow-once-button {
+  order: 4;
+  justify-self: end;
 }
 
 .confirm-actions .btn-primary {
   border-color: var(--accent);
 }
 
-@media (max-width: 380px) {
+@media (max-width: 420px) {
   .detail-row {
     grid-template-columns: 1fr;
     gap: 0.1rem;
   }
 
-  .timed-grant-row {
-    grid-template-columns: 1fr;
+  .confirm-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .confirm-actions .btn {
+    width: 100%;
+  }
+
+  #allow-once-button {
+    justify-self: stretch;
   }
 }

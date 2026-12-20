@@ -29,6 +29,11 @@ import {
 } from '../shared/keys';
 import { inspectOpenSshPrivateKey } from '../shared/openssh';
 import { MIN_MASTER_PASSWORD_LENGTH } from '../shared/password-policy';
+import {
+  DEFAULT_TIMED_GRANT_MINUTES,
+  isTimedGrantMinutes,
+  type TimedGrantMinutes,
+} from '../shared/timed-grant';
 
 export const VAULT_FORMAT = 3;
 export const PREVIOUS_VAULT_FORMAT = 2;
@@ -141,12 +146,14 @@ export interface AgentSettings {
   alwaysConfirmSelection: boolean;
   allowForwarding: boolean;
   unboundPolicy: UnboundPolicy;
+  timedGrantMinutes: TimedGrantMinutes;
 }
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   alwaysConfirmSelection: true,
   allowForwarding: false,
   unboundPolicy: 'ask',
+  timedGrantMinutes: DEFAULT_TIMED_GRANT_MINUTES,
 };
 
 export function defaultAgentSettings(): AgentSettings {
@@ -296,6 +303,9 @@ function validateSettings(value: unknown): AgentSettings {
       ? raw.allowForwarding
       : DEFAULT_AGENT_SETTINGS.allowForwarding,
     unboundPolicy: normalizeUnboundPolicy(raw.unboundPolicy),
+    timedGrantMinutes: isTimedGrantMinutes(raw.timedGrantMinutes)
+      ? raw.timedGrantMinutes
+      : DEFAULT_AGENT_SETTINGS.timedGrantMinutes,
   };
 }
 

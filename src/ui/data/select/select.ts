@@ -114,9 +114,11 @@ function showExpired(message: string): void {
 
 function updateSendButton(): void {
   const count = selected.size;
-  sendButton.textContent = count > 0
+  const label = count > 0
     ? `Send ${count} key${count === 1 ? '' : 's'}`
     : 'Send selected keys';
+  sendButton.textContent = label;
+  sendButton.title = `${label} (Enter)`;
   sendButton.disabled = decisionPending || count === 0;
 }
 
@@ -352,18 +354,15 @@ document.addEventListener('keydown', (event) => {
   filterInput.select();
 }, { capture: true });
 
-// Enter submits from the key list (including its shadow DOM checkboxes) and the
-// filter field. Controls with their own Enter action keep their native behavior.
+// Enter always runs the blue primary action (Send). Esc denies separately.
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || event.isComposing) return;
   if (active.hidden || !dialog.open) return;
   if (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const path = event.composedPath();
-  const fromKeyList = path.includes(candidateList);
-  const fromFilter = path.includes(filterInput);
-  if (!fromKeyList && !fromFilter) return;
-  if (decisionPending || selected.size === 0) return;
+  // Suppress every native Enter action, including toggling a key checkbox or
+  // activating a secondary button.
   event.preventDefault();
+  if (decisionPending || selected.size === 0) return;
   void decide([...selected]);
 });
 

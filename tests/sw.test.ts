@@ -578,6 +578,13 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(state.vault.status, 'locked');
   assert.equal(state.settings.allowForwarding, true, 'settings update must work while locked');
   assert.equal(storage.vault.settings.allowForwarding, true);
+  assert.equal(state.settings.timedGrantMinutes, 15);
+  await rpcOk({ type: 'ui:update-settings', settings: { timedGrantMinutes: 240 } }, 'data/options/options.html');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.settings.timedGrantMinutes, 240);
+  await rpcOk({ type: 'ui:update-settings', settings: { timedGrantMinutes: 10 } }, 'data/options/options.html');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.settings.timedGrantMinutes, 240, 'invalid timed durations are ignored');
   await rpcOk({ type: 'ui:update-settings', settings: { allowForwarding: false } }, 'data/options/options.html');
   await rpcOk({ type: 'key:rename', id: key.id, name: 'Renamed locked' }, 'data/options/options.html');
   state = await rpcOk<any>({ type: 'ui:get-state' });
@@ -692,6 +699,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(view1.keyName, 'Test key');
   assert.equal('keepassQuery' in view1, false);
   assert.equal(view1.keepassHelperId, KEEPASS_HELPER_EXTENSION_IDS.edge);
+  assert.equal(view1.timedGrantMinutes, 240);
   assert.equal(view1.fingerprint, key.fingerprint);
   assert.equal(view1.algorithm, 'ssh-ed25519');
   assert.equal(view1.queueLength, 1);
@@ -1872,6 +1880,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
     alwaysConfirmSelection: false,
     allowForwarding: true,
     unboundPolicy: 'offer-all',
+    timedGrantMinutes: 15,
   };
   const legacyIv = randomBytes(12);
   const legacyAad = utf8Encode(
@@ -1997,6 +2006,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
     alwaysConfirmSelection: false,
     allowForwarding: true,
     unboundPolicy: 'offer-all' as const,
+    timedGrantMinutes: 60 as const,
   };
   await rpcOk(
     { type: 'ui:update-settings', settings: exportedSettings },

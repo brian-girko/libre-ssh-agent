@@ -154,6 +154,12 @@ button:disabled {
   opacity: 0.65;
 }
 
+.access-key {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
 :focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;

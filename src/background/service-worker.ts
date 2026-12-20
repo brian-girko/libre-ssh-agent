@@ -490,6 +490,9 @@ function normalizeSettings(value: unknown): AgentSettings {
       ? raw.allowForwarding
       : DEFAULT_AGENT_SETTINGS.allowForwarding,
     unboundPolicy,
+    timedGrantMinutes: isTimedGrantMinutes(raw.timedGrantMinutes)
+      ? raw.timedGrantMinutes
+      : DEFAULT_AGENT_SETTINGS.timedGrantMinutes,
   };
 }
 
@@ -1281,6 +1284,9 @@ async function updateSettings(patch: Partial<AgentSettings>): Promise<null> {
     if (patch.unboundPolicy === 'ask' || patch.unboundPolicy === 'offer-all' || patch.unboundPolicy === 'none') {
       next.unboundPolicy = patch.unboundPolicy;
     }
+    if (isTimedGrantMinutes(patch.timedGrantMinutes)) {
+      next.timedGrantMinutes = patch.timedGrantMinutes;
+    }
     await writeRecord({ ...record, settings: next });
     touchVault();
     broadcast({ type: 'agent:state-changed' });
@@ -1330,6 +1336,7 @@ function pendingView(
   request: PendingSign,
   queueLength: number,
   keepassHelperId: string | null,
+  timedGrantMinutes: ConfirmView['timedGrantMinutes'],
 ): ConfirmView {
   return {
     requestId: request.id,
@@ -1344,6 +1351,7 @@ function pendingView(
     isForwarding: request.isForwarding,
     passphraseProtected: request.passphraseProtected,
     keepassHelperId,
+    timedGrantMinutes,
   };
 }
 
@@ -1663,12 +1671,19 @@ async function getConfirmState(): Promise<ConfirmView | null> {
   if (activeRequestId == null) return null;
   const request = pendingQueue.find((item) => item.id === activeRequestId);
   if (!request) return null;
-  const preferences = await loadPreferences();
+  const [preferences, stored] = await Promise.all([
+    loadPreferences(),
+    readStoredVaultState(),
+  ]);
   const helper = keepassHelperSettings(preferences);
+  const timedGrantMinutes = stored.kind === 'record'
+    ? sessionSettings(stored.record).timedGrantMinutes
+    : DEFAULT_AGENT_SETTINGS.timedGrantMinutes;
   return pendingView(
     request,
     pendingQueue.length,
     helper.effectiveId,
+    timedGrantMinutes,
   );
 }
 

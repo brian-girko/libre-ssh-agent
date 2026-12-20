@@ -18,8 +18,8 @@
       </div>
     </div>
     <div class="header-actions">
-      <button type="button" class="btn btn-small" id="settings-button">Settings</button>
-      <button type="button" class="btn btn-small" id="lock-button" hidden>Lock</button>
+      <button type="button" class="btn btn-small" id="settings-button" accesskey="s"><span class="access-key-label"><span class="access-key">S</span>ettings</span></button>
+      <button type="button" class="btn btn-small" id="lock-button" hidden accesskey="l"><span class="access-key-label"><span class="access-key">L</span>ock</span></button>
     </div>
   </header>
 
@@ -39,7 +39,7 @@
             <p class="hint" id="create-password-hint">Use a unique passphrase of at least 8 characters.</p>
             <div class="password-input">
               <input id="create-password" name="password" type="password" required minlength="8" autocomplete="new-password" aria-describedby="create-password-hint">
-              <button type="button" class="password-input-action" id="create-keepass-read" title="Fill from KeePassHelper" aria-label="Fill from KeePassHelper" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="M10.8 12.2 20 3m-4 4 2.5 2.5M13 10l2.5 2.5"></path></svg></button>
+              <button type="button" class="password-input-action" id="create-keepass-read" accesskey="k" title="Fill from KeePassHelper (K)" aria-label="Fill from KeePassHelper (K)" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="M10.8 12.2 20 3m-4 4 2.5 2.5M13 10l2.5 2.5"></path></svg></button>
             </div>
           </div>
           <div class="field">
@@ -65,14 +65,14 @@
               <label for="unlock-password">Master password</label>
               <div class="password-input">
                 <input id="unlock-password" name="password" type="password" required autocomplete="current-password">
-                <button type="button" class="password-input-action" id="unlock-keepass-read" title="Fill from KeePassHelper" aria-label="Fill from KeePassHelper" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="M10.8 12.2 20 3m-4 4 2.5 2.5M13 10l2.5 2.5"></path></svg></button>
+                <button type="button" class="password-input-action" id="unlock-keepass-read" accesskey="k" title="Fill from KeePassHelper (K)" aria-label="Fill from KeePassHelper (K)" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="M10.8 12.2 20 3m-4 4 2.5 2.5M13 10l2.5 2.5"></path></svg></button>
               </div>
             </div>
             <p class="form-error" id="unlock-keepass-error" role="alert" hidden></p>
             <p class="form-error" id="unlock-error" role="alert" hidden></p>
             <button type="submit" class="btn btn-primary btn-block" id="unlock-submit">Unlock vault</button>
           </form>
-          <button type="button" class="btn btn-quiet btn-block locked-switch" id="change-password-open">Change master password</button>
+          <button type="button" class="btn btn-quiet btn-block locked-switch" id="change-password-open" accesskey="p"><span class="access-key-label">Change master <span class="access-key">p</span>assword</span></button>
         </div>
 
         <div id="locked-change-view" hidden>
@@ -95,7 +95,7 @@
             <p class="form-error" id="change-password-error" role="alert" hidden></p>
             <div class="stacked-actions">
               <button type="submit" class="btn btn-primary btn-block" id="change-password-submit">Change master password</button>
-              <button type="button" class="btn btn-quiet btn-block" id="change-password-cancel">Cancel</button>
+              <button type="button" class="btn btn-quiet btn-block" id="change-password-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
             </div>
           </form>
         </div>
@@ -124,7 +124,7 @@
             <p class="hint">Add this to <code>~/.ssh/config</code> for the hosts that should use this agent. Other hosts keep using your default ssh-agent. Replace <code>github.com</code> with the host you want, remove any other <code>IdentityFile</code> lines for it, and place this block before catch-all <code>Host *</code> entries. <code>IdentityFile none</code> ignores local <code>~/.ssh</code> keys for that host.</p>
             <pre class="config-snippet"><code id="identity-agent-snippet"></code></pre>
             <div class="button-row">
-              <button type="button" class="btn" id="copy-identity-agent-button">Copy ~/.ssh/config snippet</button>
+              <button type="button" class="btn" id="copy-identity-agent-button" accesskey="o"><span class="access-key-label">Copy ~/.ssh/c<span class="access-key">o</span>nfig snippet</span></button>
             </div>
           </div>
         </div>
@@ -140,7 +140,7 @@ npm run setup</code></pre>
             <p>Then connect <code>SSH_AUTH_SOCK</code> to the socket path shown here. Chrome must stay running while you use the agent.</p>
           </details>
           <div class="button-row">
-            <button type="button" class="btn" id="reconnect-button">Reconnect</button>
+            <button type="button" class="btn" id="reconnect-button" accesskey="r"><span class="access-key-label"><span class="access-key">R</span>econnect</span></button>
           </div>
         </div>
       </details>
@@ -148,7 +148,7 @@ npm run setup</code></pre>
       <section class="card" id="grants-card" aria-labelledby="grants-heading" hidden>
         <div class="section-head">
           <h2 id="grants-heading">Active grants</h2>
-          <button type="button" class="btn btn-small" id="revoke-grants-button">Revoke all</button>
+          <button type="button" class="btn btn-small" id="revoke-grants-button" accesskey="v"><span class="access-key-label">Re<span class="access-key">v</span>oke all</span></button>
         </div>
         <p class="hint">These keys can sign without prompting for <strong>any local application</strong>. Timed grants expire automatically; session grants last until you lock, revoke, or restart Chrome. Locking, revoking, or restarting always ends a grant early. Native-client cannot tie a grant to a specific app, so grants are scoped to the key only.</p>
         <ul class="grants-list" id="grants-list"></ul>
@@ -167,8 +167,8 @@ npm run setup</code></pre>
         <div class="add-key-row">
           <h2 id="add-heading" class="add-key-title">Add a Key</h2>
           <div class="add-key-tabs">
-            <button type="button" class="btn btn-small add-key-toggle" id="generate-toggle" aria-expanded="false" aria-controls="generate-panel">Generate</button>
-            <button type="button" class="btn btn-small add-key-toggle" id="import-toggle" aria-expanded="false" aria-controls="import-panel">Import</button>
+            <button type="button" class="btn btn-small add-key-toggle" id="generate-toggle" aria-expanded="false" aria-controls="generate-panel" accesskey="g"><span class="access-key-label"><span class="access-key">G</span>enerate</span></button>
+            <button type="button" class="btn btn-small add-key-toggle" id="import-toggle" aria-expanded="false" aria-controls="import-panel" accesskey="i"><span class="access-key-label"><span class="access-key">I</span>mport</span></button>
           </div>
         </div>
 
@@ -199,7 +199,7 @@ npm run setup</code></pre>
             <p class="form-error" id="generate-error" role="alert" hidden></p>
             <div class="button-row">
               <button type="submit" class="btn btn-primary" id="generate-submit">Generate</button>
-              <button type="button" class="btn btn-quiet" id="generate-cancel">Cancel</button>
+              <button type="button" class="btn btn-quiet" id="generate-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
             </div>
           </form>
         </div>
@@ -223,7 +223,7 @@ npm run setup</code></pre>
             <p class="form-error" id="import-error" role="alert" hidden></p>
             <div class="button-row">
               <button type="submit" class="btn btn-primary" id="import-submit">Import</button>
-              <button type="button" class="btn btn-quiet" id="import-cancel">Cancel</button>
+              <button type="button" class="btn btn-quiet" id="import-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
             </div>
           </form>
         </div>
@@ -244,7 +244,7 @@ npm run setup</code></pre>
       </div>
       <p class="form-error" id="rename-error" role="alert" hidden></p>
       <div class="dialog-actions">
-        <button type="button" class="btn" id="rename-cancel">Cancel</button>
+        <button type="button" class="btn" id="rename-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
         <button type="submit" class="btn btn-primary" id="rename-submit">Save name</button>
       </div>
     </form>
@@ -256,8 +256,8 @@ npm run setup</code></pre>
       <p>Delete <strong id="delete-key-name"></strong> from the vault? Any active grant for this key is revoked. This cannot be undone.</p>
       <p class="form-error" id="delete-error" role="alert" hidden></p>
       <div class="dialog-actions">
-        <button type="button" class="btn" id="delete-cancel" autofocus>Cancel</button>
-        <button type="submit" class="btn btn-danger" id="delete-submit">Delete key</button>
+        <button type="button" class="btn" id="delete-cancel" autofocus accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
+        <button type="submit" class="btn btn-danger" id="delete-submit" accesskey="t"><span class="access-key-label">Dele<span class="access-key">t</span>e key</span></button>
       </div>
     </form>
   </dialog>
@@ -280,7 +280,7 @@ npm run setup</code></pre>
         </div>
         <p class="form-error" id="copy-private-verify-error" role="alert" hidden></p>
         <div class="dialog-actions">
-          <button type="button" class="btn" id="copy-private-cancel">Cancel</button>
+          <button type="button" class="btn" id="copy-private-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
           <button type="submit" class="btn btn-primary" id="copy-private-verify-submit">Continue</button>
         </div>
       </form>
@@ -288,7 +288,7 @@ npm run setup</code></pre>
         <p id="copy-private-ready-text"></p>
         <p class="form-error" id="copy-private-copy-error" role="alert" hidden></p>
         <div class="dialog-actions">
-          <button type="button" class="btn" id="copy-private-ready-cancel">Cancel</button>
+          <button type="button" class="btn" id="copy-private-ready-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
           <button type="button" class="btn btn-primary" id="copy-private-copy-submit">Copy private key</button>
         </div>
       </div>

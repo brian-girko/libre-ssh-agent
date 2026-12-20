@@ -20,7 +20,7 @@
         <p class="eyebrow">Libre SSH Agent</p>
         <h1 id="expired-title">No pending request</h1>
         <p id="expired-message">This destination prompt was already handled, expired, or cancelled. You can close this window.</p>
-        <button type="button" class="btn btn-primary" id="close-button">Close window</button>
+        <button type="button" class="btn btn-primary" id="close-button" title="Close window (Enter or Esc)">Close window</button>
       </div>
 
       <div id="select-active" hidden>
@@ -60,7 +60,7 @@
           </div>
           <div class="key-picker-meta">
             <p id="candidate-summary" class="key-picker-summary"></p>
-            <button type="button" class="btn btn-quiet btn-small" id="candidate-clear-filter" hidden>Clear filter</button>
+            <button type="button" class="btn btn-quiet btn-small" id="candidate-clear-filter" hidden accesskey="l"><span class="access-key-label">C<span class="access-key">l</span>ear filter</span></button>
           </div>
           <p id="candidate-empty" class="candidate-empty" hidden>No keys match this filter.</p>
           <key-list-view id="candidate-list" group-label="Keys to offer"></key-list-view>
@@ -79,8 +79,8 @@
           <p class="form-error" id="selection-error" role="alert" hidden></p>
 
           <div class="select-actions">
-            <button type="button" class="btn" id="deny-button">Deny</button>
-            <button type="button" class="btn btn-primary" id="send-button" disabled>Send selected keys</button>
+            <button type="button" class="btn" id="deny-button" title="Deny (Esc)">Deny</button>
+            <button type="button" class="btn btn-primary" id="send-button" disabled title="Send selected keys (Enter)">Send selected keys</button>
           </div>
 
           <p class="visually-hidden" id="select-live" role="status" aria-live="polite"></p>

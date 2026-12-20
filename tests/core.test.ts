@@ -440,6 +440,7 @@ test('master password minimum is 8 and changing rekeys all private-key formats',
     alwaysConfirmSelection: false,
     allowForwarding: true,
     unboundPolicy: 'offer-all' as const,
+    timedGrantMinutes: 15 as const,
   };
   const vault = validateVaultRecord({ ...record, keys, hostMappings, settings });
   const before = JSON.stringify(vault);
@@ -765,18 +766,28 @@ test('public blob parser rejects malformed keys', () => {
 test('vault payload defaults and validates destination mappings and settings', () => {
   const base = validateVaultPayload({ version: 1, keys: [] });
   assert.deepEqual(base.hostMappings, []);
-  assert.deepEqual(base.settings, { alwaysConfirmSelection: true, allowForwarding: false, unboundPolicy: 'ask' });
+  assert.deepEqual(base.settings, {
+    alwaysConfirmSelection: true,
+    allowForwarding: false,
+    unboundPolicy: 'ask',
+    timedGrantMinutes: 15,
+  });
 
   const withMapping = {
     version: 1,
     keys: [],
     hostMappings: [{ fingerprint: 'SHA256:abc', keyType: 'ssh-ed25519', label: 'Build', keyIds: ['missing-key'] }],
-    settings: { alwaysConfirmSelection: false, allowForwarding: true, unboundPolicy: 'none' },
+    settings: { alwaysConfirmSelection: false, allowForwarding: true, unboundPolicy: 'none', timedGrantMinutes: 60 },
   };
   // Mappings that only reference removed keys are dropped.
   const parsed = validateVaultPayload(withMapping);
   assert.deepEqual(parsed.hostMappings, []);
-  assert.deepEqual(parsed.settings, { alwaysConfirmSelection: false, allowForwarding: true, unboundPolicy: 'none' });
+  assert.deepEqual(parsed.settings, {
+    alwaysConfirmSelection: false,
+    allowForwarding: true,
+    unboundPolicy: 'none',
+    timedGrantMinutes: 60,
+  });
 
   assert.throws(() => validateVaultPayload({ ...withMapping, hostMappings: 'nope' }), VaultError);
   assert.throws(() => validateVaultPayload({
@@ -788,7 +799,12 @@ test('vault payload defaults and validates destination mappings and settings', (
     ...withMapping,
     settings: { alwaysConfirmSelection: 'yes', allowForwarding: 1, unboundPolicy: 'sometimes' },
   });
-  assert.deepEqual(coerced.settings, { alwaysConfirmSelection: true, allowForwarding: false, unboundPolicy: 'ask' });
+  assert.deepEqual(coerced.settings, {
+    alwaysConfirmSelection: true,
+    allowForwarding: false,
+    unboundPolicy: 'ask',
+    timedGrantMinutes: 15,
+  });
 
   // The new "offer all keys" policy is accepted and persisted.
   const offerAll = validateVaultPayload({

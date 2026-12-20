@@ -98,18 +98,24 @@ other host access. There is no extra binary to download, sign, or install.
   `session-bind@openssh.com` host binding (see below). Connections without a
   verified destination still open the picker so you can choose their keys.
 - Approval choices:
-  - **Reject** (the safe default; focused when the prompt opens).
-  - **Allow once**.
-  - **Allow this key for 5 minutes, 15 minutes, 1 hour, or 4 hours** — a timed
-    grant that skips further prompts for that key for **any local application**
-    until the chosen period ends. The period starts after the approved
-    signature is produced. Locking the vault, revoking grants, deleting the
-    key, or restarting Chrome/the worker/native host ends it early. Expiry is
-    enforced by the worker against a monotonic deadline, so changing the system
-    clock does not extend it. See the limitation below.
-  - **Allow this key for this session** — skips further prompts for that key for
-    **any local application** until you lock the vault, revoke grants, or
+  - **Reject** — rejects the request; Esc also rejects.
+  - **Allow once** — the blue primary action, focused when a normal prompt opens
+    and activated by Enter.
+  - **Timed approval** — skips further prompts for that key for **any local
+    application** until the configured period ends. Choose 5 minutes, 15
+    minutes, 1 hour, or 4 hours under **Timed approval duration** in Settings;
+    the final button shows the selected period. The period starts after the
+    approved signature is produced. Locking the vault, revoking grants, deleting
+    the key, or restarting Chrome/the worker/native host ends it early. Expiry
+    is enforced by the worker against a monotonic deadline, so changing the
+    system clock does not extend it. See the limitation below.
+  - **Allow for this session** — skips further prompts for that key for **any
+    local application** until you lock the vault, revoke grants, or
     Chrome/extension restarts. See the limitation below.
+  - For a password-protected key, the prompt starts with focus in the key
+    password field. Forward Tab moves to the KeePassHelper fill button when
+    available, then Allow once, Reject, Allow for this session, and the timed
+    approval button before wrapping.
 - Denies on timeout (60 seconds), window close, client disconnect, vault lock,
   worker restart, or native-host disconnect. Closing the window with requests
   queued denies all of them.
@@ -225,8 +231,12 @@ Rows toggle with a click or Space, and pressing Enter on a key row or in
 key's name move focus without changing the selection. Opening the picker focuses
 the first selected key, or the first key when nothing is preselected, so those
 keys work immediately. Press Ctrl+F or Cmd+F anywhere in the picker to focus
-**Filter keys** and select any existing query. The picker's compact list
-is a modified fork of
+**Filter keys** and select any existing query. In the key picker and signing
+confirmation, Enter runs the blue primary action and Esc denies or rejects.
+Secondary buttons throughout the interfaces underline their access-key
+character; use the browser's access-key gesture to activate them. The
+KeePassHelper fill buttons use **K**, shown in their tooltip. The picker's
+compact list is a modified fork of
 [`list-view`](https://github.com/lunu-bounir/list-view) v0.2.1 under MPL-2.0;
 see `third_party/list-view/UPSTREAM.md` and `LICENSE`.
 
@@ -329,9 +339,9 @@ Chromium extension ID (32 letters `a`–`p`) or a Firefox-style add-on ID such a
 `preferences` in `chrome.storage.local`; it is editable while the vault is
 locked and does not affect KeePassHelper automation entries.
 
-Agent and destination selection settings, including the list of remembered
-destinations and their **Rename** and **Forget** actions, live on this Settings
-page. They are plaintext local metadata, so the page can view and change them
+Agent and destination selection settings, including the timed approval
+duration and the list of remembered destinations and their **Rename** and
+**Forget** actions, live on this Settings page. They are plaintext local metadata, so the page can view and change them
 while private keys are locked. Only creating a vault is required first. The
 side panel is reserved for the Agent status, active grants, and keys. The
 **Vault security** section lets you enable or disable the 15-minute

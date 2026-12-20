@@ -66,7 +66,7 @@
         <p class="form-error" id="ssh-agent-path-error" role="alert" hidden></p>
         <div class="button-row">
           <button type="submit" class="btn btn-primary" id="ssh-agent-path-save">Save path</button>
-          <button type="button" class="btn" id="ssh-agent-path-generate">Generate new path</button>
+          <button type="button" class="btn" id="ssh-agent-path-generate" accesskey="g"><span class="access-key-label"><span class="access-key">G</span>enerate new path</span></button>
         </div>
       </form>
     </section>
@@ -99,7 +99,7 @@
         <p class="form-error" id="keepass-error" role="alert" hidden></p>
         <div class="button-row">
           <button type="submit" class="btn btn-primary" id="keepass-save">Save KeePassHelper ID</button>
-          <button type="button" class="btn" id="keepass-reset">Use browser default</button>
+          <button type="button" class="btn" id="keepass-reset" accesskey="u"><span class="access-key-label"><span class="access-key">U</span>se browser default</span></button>
         </div>
       </form>
     </section>
@@ -137,6 +137,17 @@
           <p class="hint">Applies to <code>ssh-add</code>, non-OpenSSH clients, and connections where the host key signature could not be verified. Asking opens the picker with every unlocked key and offers nothing until you choose; offering all keys skips the picker but still confirms each signature.</p>
         </div>
 
+        <div class="field">
+          <label for="setting-timed-grant">Timed approval duration</label>
+          <select id="setting-timed-grant">
+            <option value="5">5 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="60">1 hour</option>
+            <option value="240">4 hours</option>
+          </select>
+          <p class="hint">How long the timed approval button grants access in signing prompts. You can still choose a single approval or a session approval instead.</p>
+        </div>
+
         <p class="form-error" id="agent-settings-error" role="alert" hidden></p>
         <div class="button-row">
           <button type="submit" class="btn btn-primary" id="agent-settings-save">Save agent settings</button>
@@ -165,7 +176,7 @@
       <p class="form-success" id="backup-status" hidden></p>
       <div class="button-row">
         <button type="button" class="btn btn-primary" id="backup-export-open" disabled>Export backup</button>
-        <button type="button" class="btn" id="backup-import-open" disabled>Import backup</button>
+        <button type="button" class="btn" id="backup-import-open" disabled accesskey="i"><span class="access-key-label"><span class="access-key">I</span>mport backup</span></button>
       </div>
       <p class="hint backup-hint" id="backup-hint">Restoring a backup replaces all current extension data. The restored vault stays locked until you unlock it with its master password.</p>
       <input type="file" id="backup-file" accept=".json,application/json" hidden>
@@ -187,7 +198,7 @@
       </div>
       <p class="form-error" id="host-error" role="alert" hidden></p>
       <div class="dialog-actions">
-        <button type="button" class="btn" id="host-cancel">Cancel</button>
+        <button type="button" class="btn" id="host-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
         <button type="submit" class="btn btn-primary" id="host-submit">Save label</button>
       </div>
     </form>
@@ -203,7 +214,7 @@
         <p class="form-error" id="export-error" role="alert" hidden></p>
       </div>
       <div class="dialog-actions">
-        <button type="button" class="btn" id="export-cancel">Cancel</button>
+        <button type="button" class="btn" id="export-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
         <button type="submit" class="btn btn-primary" id="export-submit">Export backup</button>
       </div>
     </form>
@@ -221,8 +232,8 @@
         <p class="form-error" id="import-error" role="alert" hidden></p>
       </div>
       <div class="dialog-actions">
-        <button type="button" class="btn" id="import-cancel" autofocus>Cancel</button>
-        <button type="submit" class="btn btn-danger" id="import-submit">Restore backup</button>
+        <button type="button" class="btn" id="import-cancel" autofocus accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
+        <button type="submit" class="btn btn-danger" id="import-submit" accesskey="r"><span class="access-key-label"><span class="access-key">R</span>estore backup</span></button>
       </div>
     </form>
   </dialog>

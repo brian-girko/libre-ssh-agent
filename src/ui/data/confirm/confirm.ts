@@ -3,20 +3,22 @@
 // point for signing, grants, timeouts, and locking.
 
 import {
-  DEFAULT_TIMED_GRANT_MINUTES,
-  isTimedGrantMinutes,
-  TIMED_GRANT_MINUTES,
   type ConfirmDecision,
   type ConfirmView,
   type RpcRequest,
   type RpcResponse,
-  type TimedGrantMinutes,
 } from '../../../shared/protocol';
+import {
+  DEFAULT_TIMED_GRANT_MINUTES,
+  isTimedGrantMinutes,
+  type TimedGrantMinutes,
+} from '../../../shared/timed-grant';
 import { buildKeepassAutomationKey } from '../../../shared/keepass';
 import {
   isKeePassHelperAvailable,
   requestKeePassPassword,
 } from '../../keepass-helper';
+import { setAccessKeyLabel } from '../../access-key';
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -48,7 +50,6 @@ const decisionError = byId('decision-error');
 const rejectButton = byId<HTMLButtonElement>('reject-button');
 const allowOnceButton = byId<HTMLButtonElement>('allow-once-button');
 const allowSessionButton = byId<HTMLButtonElement>('allow-session-button');
-const grantDurationSelect = byId<HTMLSelectElement>('grant-duration');
 const allowTimedButton = byId<HTMLButtonElement>('allow-timed-button');
 const liveRegion = byId('confirm-live');
 
@@ -69,22 +70,12 @@ function durationLabel(minutes: TimedGrantMinutes): string {
   return `${minutes} minutes`;
 }
 
-function updateTimedGrantLabel(): void {
-  const minutes = Number(grantDurationSelect.value);
-  if (!isTimedGrantMinutes(minutes)) return;
+function updateTimedGrantLabel(minutes: TimedGrantMinutes): void {
   const duration = durationLabel(minutes);
-  allowTimedButton.textContent = `Allow this key for ${duration}`;
-  allowTimedButton.title = `Skip further prompts for this key for ${duration}, unless you lock, revoke, or restart sooner.`;
+  setAccessKeyLabel(allowTimedButton, `Timed: ${duration}`, 't');
+  allowTimedButton.setAttribute('aria-label', `Allow this key for ${duration}`);
+  allowTimedButton.title = `Allow this key for ${duration}: skip further prompts unless you lock, revoke, or restart sooner.`;
 }
-
-for (const minutes of TIMED_GRANT_MINUTES) {
-  const option = document.createElement('option');
-  option.value = String(minutes);
-  option.textContent = durationLabel(minutes);
-  grantDurationSelect.append(option);
-}
-grantDurationSelect.value = String(DEFAULT_TIMED_GRANT_MINUTES);
-updateTimedGrantLabel();
 
 async function confirmRpc<T>(request: RpcRequest): Promise<T> {
   let response: RpcResponse<T> | undefined;
@@ -125,7 +116,6 @@ function setButtonsDisabled(disabled: boolean): void {
   allowOnceButton.disabled = disabled;
   allowSessionButton.disabled = disabled;
   allowTimedButton.disabled = disabled;
-  grantDurationSelect.disabled = disabled;
 }
 
 function showReadError(message: string): void {
@@ -145,7 +135,7 @@ function updateReadUi(): void {
   const busy = fillStage !== null;
   keyPasswordRead.disabled = busy || decisionPending;
   keyPasswordRead.setAttribute('aria-busy', String(busy));
-  keyPasswordRead.title = busy ? 'Waiting for KeePassHelper…' : 'Fill from KeePassHelper';
+  keyPasswordRead.title = busy ? 'Waiting for KeePassHelper… (K)' : 'Fill from KeePassHelper (K)';
   keyPasswordRead.setAttribute('aria-label', keyPasswordRead.title);
 }
 
@@ -301,12 +291,18 @@ function renderActive(view: ConfirmView): void {
   setButtonsDisabled(decisionPending);
   decisionError.hidden = true;
   decisionError.textContent = '';
+  updateTimedGrantLabel(
+    isTimedGrantMinutes(view.timedGrantMinutes)
+      ? view.timedGrantMinutes
+      : DEFAULT_TIMED_GRANT_MINUTES,
+  );
   updateReadUi();
 
   if (isNewRequest) {
-    // Move focus back to the safe action for each new request so a repeated
-    // Enter press cannot approve a second prompt by accident.
-    rejectButton.focus();
+    // Password-protected keys start in the password field; every other
+    // request starts on the blue primary action.
+    if (view.passphraseProtected) keyPasswordInput.focus();
+    else allowOnceButton.focus();
   }
   updateCountdown();
 }
@@ -408,12 +404,21 @@ rejectButton.addEventListener('click', () => void decide('reject'));
 allowOnceButton.addEventListener('click', () => void decide('allow-once'));
 allowSessionButton.addEventListener('click', () => void decide('allow-session'));
 allowTimedButton.addEventListener('click', () => {
-  const minutes = Number(grantDurationSelect.value);
+  const minutes = currentView?.timedGrantMinutes;
   if (!isTimedGrantMinutes(minutes)) return;
   void decide('allow-timed', minutes);
 });
-grantDurationSelect.addEventListener('change', updateTimedGrantLabel);
 closeButton.addEventListener('click', () => window.close());
+
+// Enter always runs the blue primary action (Allow once). Esc rejects instead.
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (active.hidden || !dialog.open) return;
+  if (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  if (decisionPending) return;
+  void decide('allow-once');
+});
 
 // Esc or the platform back gesture rejects an active request rather than
 // simply dismissing the prompt. With no active request it closes the window.
