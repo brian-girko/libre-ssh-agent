@@ -379,7 +379,7 @@ verifying `session-bind`.
 npm install
 npm run fetch-native-client   # downloads pinned upstream native-client into third_party/ (not in git)
 npm run build                 # bundles the extension (embeds native/agent-server.js)
-npm run setup                 # installs the stock native-client host with our extension ID
+npm run setup                 # installs the stock native-client host for Chrome-family browsers
 ```
 
 `third_party/native-client/` is not tracked in git. `npm run fetch-native-client`
@@ -388,10 +388,12 @@ downloads the pinned upstream commit into that directory; it is required for
 
 `npm run setup`:
 
-1. invokes the vendored native-client installer with
-   `--browsers=chrome --chromium-ids=<pinned extension ID>`. This installs the
-   stock `com.add0n.node` host for Chrome-family browsers with all stock Chrome
-   products plus this extension in `allowed_origins`.
+1. invokes the vendored native-client installer with `--browsers=chrome`. This
+   installs the stock `com.add0n.node` host for Chrome-family browsers with all
+   stock Chrome products in `allowed_origins`. Chrome assigns the unpacked
+   extension's ID, so you must add `chrome-extension://<id>/` to the host's
+   `allowed_origins` yourself (or reinstall with native-client's
+   `--chromium-ids=<id>`).
 It does not write a fixed shell snippet because each browser profile generates
 its own unique socket path. Copy the export command from the side panel or the
 generated path from the **Settings** page. If an old
@@ -404,11 +406,15 @@ example with upstream native-client's installer and `--chromium-ids`).
 Then:
 
 1. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**,
-   and select `dist/extension`. The extension ID is pinned by the manifest `key`
-   field and printed by setup.
-2. Open the extension side panel (click the toolbar icon). Create a master
+   and select `dist/extension`.
+2. Copy the extension ID Chrome assigns (32 letters `a`–`p`), then add
+   `chrome-extension://<id>/` to `allowed_origins` in the `com.add0n.node`
+   native host manifest (or reinstall the host with native-client's
+   `--chromium-ids=<id>`). Moving `dist/extension` changes the unpacked ID;
+   update the whitelist if you move it.
+3. Open the extension side panel (click the toolbar icon). Create a master
    password and unlock the vault.
-3. Confirm the **Agent** card shows **Online**, expand it, and copy the
+4. Confirm the **Agent** card shows **Online**, expand it, and copy the
    `SSH_AUTH_SOCK` export command. To make it persistent for terminals, add that
    export line to your shell profile. Open a new terminal (or source the line).
    Apps started earlier must be restarted to inherit the variable.
@@ -647,8 +653,8 @@ client listing, and service-worker approval logic under a mock. A real Chrome ru
 is still required to validate chrome-specific behavior (service worker
 keep-alive, window focus, storage):
 
-1. Load `dist/extension` and verify the extension ID matches
-   `.keys/extension-id.txt`.
+1. Load `dist/extension` and add the extension ID shown by Chrome to the
+   `com.add0n.node` host's `allowed_origins`.
 2. Create a vault; confirm it becomes **locked** after closing/reopening Chrome,
    and that wrong passwords fail without clearing the vault.
 3. Generate an Ed25519 key, copy its public key, run `ssh-add -l` (picker opens

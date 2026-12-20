@@ -8,13 +8,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = resolve(root, 'dist/extension');
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
 
-const keyPath = resolve(root, '.keys/extension-key.pub.b64');
-if (!existsSync(keyPath)) {
-  console.error('Missing .keys/extension-key.pub.b64. This file pins the unpacked extension ID.');
-  process.exit(1);
-}
-const manifestKey = readFileSync(keyPath, 'utf8').trim();
-
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(resolve(dist, 'data/icons'), { recursive: true });
 
@@ -92,7 +85,6 @@ const manifest = {
   version: pkg.version,
   description: 'An SSH agent with an encrypted key vault that asks for approval before any application signs.',
   minimum_chrome_version: '137',
-  key: manifestKey,
   permissions: ['nativeMessaging', 'storage', 'sidePanel', 'alarms'],
   background: {
     service_worker: 'background.js',

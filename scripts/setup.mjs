@@ -1,5 +1,9 @@
 // Per-user setup for Linux and macOS:
-//   1. whitelists the pinned extension ID in the stock native-client host
+//   1. installs the stock native-client host for Chrome-family browsers
+//
+// Chrome assigns the unpacked extension ID. Add that ID to the native host's
+// allowed_origins yourself (or pass it to native-client's installer with
+// --chromium-ids=<id>).
 //
 // Each browser profile generates its own SSH_AUTH_SOCK path in the extension
 // settings, so there is no fixed environment snippet to write.
@@ -11,9 +15,8 @@
 // com.add0n.node host installation yourself.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,26 +41,16 @@ if (!existsSync(resolve(root, 'dist/extension/manifest.json'))) {
   process.exit(1);
 }
 
-const keyPath = resolve(root, '.keys/extension-key.pub.b64');
-if (!existsSync(keyPath)) {
-  console.error('Missing .keys/extension-key.pub.b64. The extension ID is pinned by that key.');
-  process.exit(1);
-}
-const publicKeyDer = Buffer.from(readFileSync(keyPath, 'utf8').trim(), 'base64');
-const digestHex = createHash('sha256').update(publicKeyDer).digest('hex').slice(0, 32);
-let extensionId = '';
-for (const character of digestHex) extensionId += String.fromCharCode(97 + parseInt(character, 16));
-
 if (!args.has('--skip-native-client')) {
   const cli = resolve(root, 'third_party/native-client/installer/cli.js');
   if (!existsSync(cli)) {
     console.error(`Missing native-client installer at ${cli}. Run "npm run fetch-native-client" first.`);
     process.exit(1);
   }
-  console.log('Installing stock native-client host and whitelisting the extension ID…');
+  console.log('Installing stock native-client host for Chrome-family browsers…');
   const result = spawnSync(
     process.execPath,
-    [cli, '--browsers=chrome', `--chromium-ids=${extensionId}`],
+    [cli, '--browsers=chrome'],
     {
       cwd: dirname(cli),
       env: { ...process.env, HOME: home },
@@ -70,19 +63,22 @@ if (!args.has('--skip-native-client')) {
   }
 } else {
   console.log('Skipped native-client installation (--skip-native-client).');
-  console.log(`Make sure ${extensionId} is in allowed_origins of com.add0n.node.`);
 }
 
 console.log('');
 console.log('Setup complete.');
-console.log(`  Extension ID : ${extensionId}`);
 console.log(`  Extension dir: ${resolve(root, 'dist/extension')}`);
 console.log('');
 console.log('Next steps:');
 console.log('  1. Open chrome://extensions, enable Developer mode, and click "Load unpacked".');
 console.log(`  2. Select ${resolve(root, 'dist/extension')}`);
-console.log('  3. Open the extension side panel and create your vault.');
-console.log('  4. Open the extension Settings page and copy the generated SSH agent socket path.');
+console.log('  3. Copy the extension ID Chrome assigns (32 letters a–p) and add it to');
+console.log('     allowed_origins in the com.add0n.node native host manifest as');
+console.log('     "chrome-extension://<id>/". If you reinstall the host with');
+console.log('     native-client, pass that ID via --chromium-ids=<id>.');
+console.log('     Moving the extension directory changes the unpacked ID; update the whitelist if you move it.');
+console.log('  4. Open the extension side panel and create your vault.');
+console.log('  5. Open the extension Settings page and copy the generated SSH agent socket path.');
 console.log('     Export it as SSH_AUTH_SOCK in your shell profile (or use IdentityAgent in ~/.ssh/config),');
 console.log('     then restart apps that use SSH. Each browser profile has its own unique path.');
-console.log('  5. The socket only exists while Chrome is running with the extension connected.');
+console.log('  6. The socket only exists while Chrome is running with the extension connected.');
