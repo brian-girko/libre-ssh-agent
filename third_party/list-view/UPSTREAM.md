@@ -10,14 +10,16 @@ The destination key picker uses a modified fork in
 
 Changes from upstream:
 
-- Replaced the visually hidden native `<select multiple>` with native checkbox
-  rows and a list of keyed row elements.
+- Replaced the visually hidden native `<select multiple>` with a selectable
+  ARIA listbox and keyed option rows.
+- Added click selection with Ctrl/Cmd-click toggling, Shift-click range
+  selection, and Ctrl/Cmd+Shift-click additive range selection.
 - Added a keyed `setVisibleItems()` API so filtering and sorting remove,
   reinsert, and reorder existing rows without losing selection or focus.
 - Added `setSelectedIds()` and `revealFirstSelected()` helpers; selections for
   rows hidden by a filter are retained inside the component.
-- Added roving focus (one tab stop), arrow/Page/Home/End navigation, Enter and
-  Space toggling, and type-ahead navigation across key names.
+- Added roving focus (one tab stop), arrow/Page/Home/End navigation that selects
+  the focused row, Space toggling, and type-ahead navigation across key names.
 - Added accessible names/descriptions for the name, key type, and fingerprint.
 - Removed drag-to-reorder, the stock option/slot API, and the native select
   selection model in favor of the app-specific credential list behavior.

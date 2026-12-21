@@ -190,11 +190,12 @@ When an identity list is requested:
   for this connection; ticking "Remember this selection" updates the stored
   mapping.
 - **Verified destination, not remembered yet.** The picker lists every unlocked
-  key with nothing preselected and explains that the destination isn't remembered
-  yet. Choose one or many keys and tick "Remember this selection" (unchecked by
-  default) to map this host key to them for future connections. Choosing nothing
-  and pressing **Deny**, closing the window, or letting the 2-minute timeout
-  expire offers no keys.
+  key without a remembered selection (the first key is selected as the current
+  choice) and explains that the destination isn't remembered yet. Choose one or
+  many keys and tick "Remember this selection" (unchecked by default) to map
+  this host key to them for future connections. Choosing nothing and pressing
+  **Deny**, closing the window, or letting the 2-minute timeout expire offers no
+  keys.
 - **Forwarded connection.** These are controlled by a server at the far end of
   an SSH chain, so they receive no keys unless **Allow forwarded agent
   connections** is enabled on the Settings page. If enabled, they go through the
@@ -202,9 +203,9 @@ When an identity list is requested:
 - **Unbound connection.** `ssh-add`, non-OpenSSH clients, clients without
   session-bind, and connections whose KEX signature fails verification have no
   trusted destination. With the default **Clients with no destination** setting
-  (**Ask me which keys to offer**), the picker lists every unlocked key with
-  nothing preselected, hides the destination details and remember checkbox, and
-  warns that any local process using the agent socket can appear this way.
+  (**Ask me which keys to offer**), the picker lists every unlocked key without
+  a remembered selection, hides the destination details and remember checkbox,
+  and warns that any local process using the agent socket can appear this way.
   Choosing keys restricts that connection the same way as a verified
   destination, but cannot be remembered. Setting **Clients with no destination**
   to **Offer all keys without asking** advertises every unlocked key with no
@@ -219,18 +220,23 @@ When an identity list is requested:
   remembered keys without a window; new destinations and unbound clients still
   ask once.
 
-The destination picker shows keys as compact checkbox rows. Use **Filter keys**
-to narrow by name, key type, or fingerprint; multiple words must all match, and
-case and accents are ignored. The **Sort** menu offers Name A–Z, Name Z–A,
-Newest first, Oldest first, and Key type. The chosen sort is saved in
+The destination picker shows keys as selectable rows without checkboxes. Click
+a key to select only it; Ctrl-click or Cmd-click toggles keys, Shift-click
+selects the visible range from the last anchor, and Ctrl+Shift-click or
+Cmd+Shift-click adds that range. Use **Filter keys** to narrow by
+name, key type, or fingerprint; multiple words must all match, and case and
+accents are ignored. The **Sort** menu offers Name A–Z, Name Z–A, Newest first,
+Oldest first, and Key type. The chosen sort is saved in
 `chrome.storage.local` for this browser profile and restored the next time the
 picker opens; the filter is not saved. Selections survive filtering and
 sorting, and the summary warns when selected keys are hidden by the filter.
-Rows toggle with a click or Space, and pressing Enter on a key row or in
+Space toggles the focused key, and pressing Enter on a key row or in
 **Filter keys** sends the selected keys. Arrow keys, Home/End, and typing a
-key's name move focus without changing the selection. Opening the picker focuses
-the first selected key, or the first key when nothing is preselected, so those
-keys work immediately. Press Ctrl+F or Cmd+F anywhere in the picker to focus
+key's name move focus and select the focused key; Ctrl/Cmd-arrow moves focus
+without changing the selection, and Shift-arrow extends the selection. Opening
+the picker focuses and selects the first selected key, or the first key when
+none is selected, so Enter sends a key immediately. Press Ctrl+F or Cmd+F
+anywhere in the picker to focus
 **Filter keys** and select any existing query. In the key picker and signing
 confirmation, Enter runs the blue primary action and Esc denies or rejects.
 Secondary buttons throughout the interfaces underline their access-key

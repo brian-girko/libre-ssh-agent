@@ -271,9 +271,9 @@ function renderActive(view: SelectionView): void {
   updateSendButton();
 
   if (isNewRequest) {
-    // Put keyboard navigation and type-ahead to work immediately. Space
-    // toggles a key row and Enter sends the selection. With no keys to choose,
-    // fall back to Deny.
+    // Put keyboard navigation and type-ahead to work immediately. The focused
+    // key is selected, Space toggles it, and Enter sends the selected keys.
+    // With no keys to choose, fall back to Deny.
     if (visibleCandidates.length > 0) candidateList.focus();
     else denyButton.focus();
   }
@@ -359,8 +359,8 @@ document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || event.isComposing) return;
   if (active.hidden || !dialog.open) return;
   if (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  // Suppress every native Enter action, including toggling a key checkbox or
-  // activating a secondary button.
+  // Suppress every native Enter action, including activating a secondary
+  // button.
   event.preventDefault();
   if (decisionPending || selected.size === 0) return;
   void decide([...selected]);

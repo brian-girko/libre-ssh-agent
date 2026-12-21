@@ -1,18 +1,20 @@
 /*!
- * key-list-view - compact, checkbox-based credential list.
+ * key-list-view - compact, selectable credential list.
  * Original "list-view" custom component, Copyright (C) 2022 [Lunu Bounir].
  * Forked and modified for Libre SSH Agent from list-view v0.2.1.
  * Upstream: https://github.com/lunu-bounir/list-view
  * License: MPL-2.0 (https://www.mozilla.org/MPL/2.0/)
  *
- * Changes for Libre SSH Agent: replaces the hidden native select with real
- * checkbox rows, adds keyed visibility/reordering that preserves selection and
- * focus, and implements roving focus with type-ahead navigation. Drag reorder
- * is intentionally omitted because sort order is controlled by the picker.
+ * Changes for Libre SSH Agent: replaces the hidden native select with
+ * selectable listbox option rows that support click, Ctrl/Cmd-click, and
+ * Shift-click selection, keyed visibility/reordering that preserves selection
+ * and focus, and roving focus with type-ahead navigation. Drag reorder is
+ * intentionally omitted because sort order is controlled by the picker.
  */
 
 import { candidateTypeLabel, normalizeKeySearch } from '../../../shared/key-picker';
 import type { SelectionCandidate } from '../../../shared/protocol';
+import { updateKeySelection, type KeySelectionMode } from './key-selection';
 
 export const KEY_LIST_SELECTION_EVENT = 'key-list-selection-change';
 
@@ -24,7 +26,6 @@ interface KeyRow {
   id: string;
   item: SelectionCandidate;
   li: HTMLLIElement;
-  checkbox: HTMLInputElement;
   name: HTMLSpanElement;
   type: HTMLSpanElement;
   fingerprint: HTMLSpanElement;
@@ -50,6 +51,8 @@ export class KeyListView extends HTMLElement {
   #visibleIds: string[] = [];
   #selected = new Set<string>();
   #activeId: string | null = null;
+  #anchorId: string | null = null;
+  #selectActiveOnRender = false;
   #idPrefix: string;
   #rowSequence = 0;
   #typeaheadBuffer = '';
@@ -89,9 +92,9 @@ export class KeyListView extends HTMLElement {
           scrollbar-color: var(--text-muted) var(--surface-muted);
         }
         #header,
-        .row-label {
+        .row {
           display: grid;
-          grid-template-columns: 1.35rem minmax(0, 1.15fr) minmax(5.4rem, 0.62fr) minmax(0, 1.35fr);
+          grid-template-columns: minmax(0, 1.15fr) minmax(5.4rem, 0.62fr) minmax(0, 1.35fr);
           gap: 0.55rem;
           align-items: center;
         }
@@ -120,36 +123,26 @@ export class KeyListView extends HTMLElement {
           list-style: none;
         }
         .row {
+          min-block-size: 40px;
+          padding: 0.42rem 0.65rem;
           border-block-start: 1px solid var(--border);
+          cursor: pointer;
+          user-select: none;
         }
         .row:first-child {
           border-block-start: 0;
         }
-        .row-label {
-          min-block-size: 40px;
-          padding: 0.42rem 0.65rem;
-          cursor: pointer;
-        }
-        .row-label:hover {
+        .row:hover {
           background: var(--surface-muted);
         }
-        .row:has(input:checked) .row-label {
+        .row[aria-selected="true"] {
           background: var(--accent-soft);
+          box-shadow: inset 3px 0 0 var(--accent);
         }
-        .row-label:has(input:focus-visible) {
+        .row:focus-visible {
           outline: 2px solid var(--focus);
           outline-offset: -2px;
           border-radius: 8px;
-        }
-        input[type="checkbox"] {
-          inline-size: 1.05rem;
-          block-size: 1.05rem;
-          margin: 0;
-          accent-color: var(--accent);
-          cursor: pointer;
-        }
-        input[type="checkbox"]:focus-visible {
-          outline: none;
         }
         .cell {
           min-inline-size: 0;
@@ -171,25 +164,21 @@ export class KeyListView extends HTMLElement {
         }
         @media (max-width: 400px) {
           #header,
-          .row-label {
-            grid-template-columns: 1.35rem minmax(0, 1fr) auto;
+          .row {
+            grid-template-columns: minmax(0, 1fr) auto;
             grid-template-areas:
-              "check name type"
-              "check fingerprint fingerprint";
+              "name type"
+              "fingerprint fingerprint";
             gap: 0.05rem 0.5rem;
           }
           #header {
-            grid-template-areas: "check name type";
+            grid-template-areas: "name type";
           }
           #header .header-fingerprint {
             display: none;
           }
-          .row-label {
+          .row {
             padding-block: 0.4rem;
-          }
-          input[type="checkbox"],
-          .header-check {
-            grid-area: check;
           }
           .name,
           .header-name {
@@ -204,14 +193,13 @@ export class KeyListView extends HTMLElement {
           }
         }
       </style>
-      <div id="viewport" role="group" part="viewport">
+      <div id="viewport" part="viewport">
         <div id="header" part="header" aria-hidden="true">
-          <span class="header-check" part="header-check"></span>
           <span class="header-name" part="header-name">Name</span>
           <span class="header-type" part="header-type">Type</span>
           <span class="header-fingerprint" part="header-fingerprint">Fingerprint</span>
         </div>
-        <ul id="list" part="list"></ul>
+        <ul id="list" part="list" role="listbox" aria-multiselectable="true"></ul>
       </div>
     `;
     this.#viewport = shadowElement<HTMLDivElement>(this.#shadow, '#viewport');
@@ -220,6 +208,7 @@ export class KeyListView extends HTMLElement {
 
     this.#list.addEventListener('focusin', (event) => this.#onFocusIn(event));
     this.#list.addEventListener('keydown', (event) => this.#onKeyDown(event));
+    this.#list.addEventListener('click', (event) => this.#onClick(event));
   }
 
   connectedCallback(): void {
@@ -236,7 +225,9 @@ export class KeyListView extends HTMLElement {
 
   setSelectedIds(ids: Iterable<string>): void {
     this.#selected = new Set(ids);
-    for (const row of this.#rows.values()) this.#syncChecked(row);
+    this.#selectActiveOnRender = this.#selected.size === 0;
+    for (const row of this.#rows.values()) this.#syncSelected(row);
+    this.#anchorId = this.#firstSelectedVisible();
     if (!this.#activeId || !this.#rows.has(this.#activeId)) this.#ensureActive();
     this.#updateTabStops();
   }
@@ -258,16 +249,25 @@ export class KeyListView extends HTMLElement {
     }
 
     this.#visibleIds = items.map((item) => item.id);
+    if (this.#anchorId && !this.#rows.has(this.#anchorId)) this.#anchorId = null;
+    if (!this.#anchorId) this.#anchorId = this.#firstSelectedVisible();
     if (!this.#activeId || !visibleIds.has(this.#activeId)) {
       this.#activeId = this.#firstSelectedVisible() ?? this.#visibleIds[0] ?? null;
     }
     this.#updateTabStops();
 
+    // A new prompt with no preselected keys starts on the first row. Select
+    // that row so the focused key is immediately the current selection.
+    if (this.#selectActiveOnRender && this.#activeId) {
+      this.#selectActiveOnRender = false;
+      this.#applySelection(this.#activeId, 'replace');
+    }
+
     // If the focused row was filtered out, keep keyboard focus inside the
     // list instead of dropping it on the page body. Filtering from the search
     // input leaves focus there, so this only helps programmatic updates.
     if (focusWasInside && !this.#shadow.activeElement && this.#activeId) {
-      this.#rows.get(this.#activeId)?.checkbox.focus({ preventScroll: true });
+      this.#rows.get(this.#activeId)?.li.focus({ preventScroll: true });
     }
   }
 
@@ -279,13 +279,13 @@ export class KeyListView extends HTMLElement {
 
   override focus(options?: FocusOptions): void {
     const id = this.#activeId ?? this.#firstSelectedVisible() ?? this.#visibleIds[0];
-    if (id) this.#rows.get(id)?.checkbox.focus(options);
+    if (id) this.#rows.get(id)?.li.focus(options);
     else super.focus(options);
   }
 
   #syncGroupLabel(): void {
     const label = this.getAttribute('group-label')?.trim();
-    this.#viewport.setAttribute('aria-label', label || 'Keys');
+    this.#list.setAttribute('aria-label', label || 'Keys');
   }
 
   #moveToEnd(node: HTMLLIElement): void {
@@ -319,24 +319,16 @@ export class KeyListView extends HTMLElement {
         existing.item = item;
         this.#updateRowText(existing);
       }
-      this.#syncChecked(existing);
+      this.#syncSelected(existing);
       return existing;
     }
 
     const li = document.createElement('li');
     li.className = 'row';
     li.setAttribute('part', 'row');
+    li.setAttribute('role', 'option');
     li.dataset.keyId = item.id;
-
-    const label = document.createElement('label');
-    label.className = 'row-label';
-    label.setAttribute('part', 'row-label');
-
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
-    checkbox.dataset.keyId = item.id;
-    checkbox.tabIndex = -1;
-    checkbox.setAttribute('part', 'checkbox');
+    li.tabIndex = -1;
 
     const sequence = ++this.#rowSequence;
     const nameId = `${this.#idPrefix}-name-${sequence}`;
@@ -358,19 +350,15 @@ export class KeyListView extends HTMLElement {
     fingerprint.id = fingerprintId;
     fingerprint.setAttribute('part', 'fingerprint');
 
-    checkbox.setAttribute('aria-labelledby', `${nameId} ${typeId}`);
-    checkbox.setAttribute('aria-describedby', fingerprintId);
+    li.setAttribute('aria-labelledby', `${nameId} ${typeId}`);
+    li.setAttribute('aria-describedby', fingerprintId);
 
-    const id = item.id;
-    checkbox.addEventListener('change', () => this.#onToggle(id, checkbox));
+    li.append(name, type, fingerprint);
 
-    label.append(checkbox, name, type, fingerprint);
-    li.append(label);
-
-    const row: KeyRow = { id, item, li, checkbox, name, type, fingerprint };
-    this.#rows.set(id, row);
+    const row: KeyRow = { id: item.id, item, li, name, type, fingerprint };
+    this.#rows.set(item.id, row);
     this.#updateRowText(row);
-    this.#syncChecked(row);
+    this.#syncSelected(row);
     return row;
   }
 
@@ -384,13 +372,27 @@ export class KeyListView extends HTMLElement {
     row.fingerprint.title = row.item.fingerprint;
   }
 
-  #syncChecked(row: KeyRow): void {
-    row.checkbox.checked = this.#selected.has(row.id);
+  #syncSelected(row: KeyRow): void {
+    row.li.setAttribute('aria-selected', this.#selected.has(row.id) ? 'true' : 'false');
   }
 
-  #onToggle(id: string, checkbox: HTMLInputElement): void {
-    if (checkbox.checked) this.#selected.add(id);
-    else this.#selected.delete(id);
+  #applySelection(id: string, mode: KeySelectionMode): void {
+    const previous = this.#selected;
+    const next = updateKeySelection({
+      selectedIds: previous,
+      visibleIds: this.#visibleIds,
+      anchorId: this.#anchorId,
+      targetId: id,
+      mode,
+    });
+    this.#anchorId = next.anchorId;
+    this.#selected = new Set(next.selectedIds);
+    for (const row of this.#rows.values()) this.#syncSelected(row);
+
+    const changed = previous.size !== this.#selected.size ||
+      next.selectedIds.some((selectedId) => !previous.has(selectedId));
+    if (!changed) return;
+
     const detail: KeyListSelectionDetail = { selectedIds: this.selectedIds };
     this.dispatchEvent(new CustomEvent<KeyListSelectionDetail>(KEY_LIST_SELECTION_EVENT, {
       detail,
@@ -414,36 +416,75 @@ export class KeyListView extends HTMLElement {
 
   #updateTabStops(): void {
     for (const [id, row] of this.#rows) {
-      row.checkbox.tabIndex = id === this.#activeId ? 0 : -1;
+      row.li.tabIndex = id === this.#activeId ? 0 : -1;
     }
   }
 
-  #activate(id: string, moveFocus: boolean): void {
+  #activate(id: string, moveFocus: boolean, selectionMode?: KeySelectionMode): void {
     const row = this.#rows.get(id);
     if (!row) return;
     this.#activeId = id;
     this.#updateTabStops();
     if (moveFocus) {
-      row.checkbox.focus({ preventScroll: true });
+      row.li.focus({ preventScroll: true });
       row.li.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
+    if (selectionMode) this.#applySelection(id, selectionMode);
   }
 
   #onFocusIn(event: FocusEvent): void {
     const target = event.target;
-    if (!(target instanceof HTMLInputElement) || target.type !== 'checkbox') return;
+    if (!(target instanceof HTMLElement) || !target.classList.contains('row')) return;
     const id = target.dataset.keyId;
     if (!id || !this.#rows.has(id) || this.#activeId === id) return;
     this.#activeId = id;
     this.#updateTabStops();
   }
 
+  #onClick(event: MouseEvent): void {
+    if (event.altKey) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const rowElement = target.closest<HTMLLIElement>('.row');
+    if (!rowElement || !this.#list.contains(rowElement)) return;
+    const id = rowElement.dataset.keyId;
+    if (!id || !this.#rows.has(id)) return;
+
+    const additive = event.ctrlKey || event.metaKey;
+    const mode: KeySelectionMode = event.shiftKey
+      ? (additive ? 'add-range' : 'range')
+      : (additive ? 'toggle' : 'replace');
+    this.#activate(id, true);
+    this.#applySelection(id, mode);
+  }
+
+  #navigationSelectionMode(
+    event: KeyboardEvent,
+    currentId: string | null,
+  ): KeySelectionMode | undefined {
+    const additive = event.ctrlKey || event.metaKey;
+    if (event.shiftKey) {
+      if (!this.#anchorId || !this.#visibleIds.includes(this.#anchorId)) {
+        this.#anchorId = currentId;
+      }
+      return additive ? 'add-range' : 'range';
+    }
+    return additive ? undefined : 'replace';
+  }
+
   #onKeyDown(event: KeyboardEvent): void {
     const target = event.target;
-    if (!(target instanceof HTMLInputElement) || target.type !== 'checkbox') return;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    if (!(target instanceof HTMLElement) || !target.classList.contains('row')) return;
+    if (event.altKey || event.isComposing) return;
 
     const currentId = target.dataset.keyId ?? null;
+    if (event.key === ' ') {
+      if (event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      if (currentId) this.#applySelection(currentId, 'toggle');
+      return;
+    }
+
     const currentIndex = currentId ? this.#visibleIds.indexOf(currentId) : -1;
     let nextIndex: number | null = null;
 
@@ -469,7 +510,8 @@ export class KeyListView extends HTMLElement {
         nextIndex = this.#visibleIds.length - 1;
         break;
       default:
-        if (event.key.length === 1 && event.key !== ' ') {
+        if (event.key.length === 1 && event.key !== ' ' &&
+          !event.ctrlKey && !event.metaKey) {
           if (this.#handleTypeahead(event.key)) event.preventDefault();
         }
         return;
@@ -478,7 +520,8 @@ export class KeyListView extends HTMLElement {
     if (nextIndex === null || this.#visibleIds.length === 0) return;
     event.preventDefault();
     const clamped = Math.max(0, Math.min(nextIndex, this.#visibleIds.length - 1));
-    this.#activate(this.#visibleIds[clamped], true);
+    const selectionMode = this.#navigationSelectionMode(event, currentId);
+    this.#activate(this.#visibleIds[clamped], true, selectionMode);
   }
 
   #handleTypeahead(char: string): boolean {
@@ -514,7 +557,7 @@ export class KeyListView extends HTMLElement {
       const id = this.#visibleIds[index];
       const row = this.#rows.get(id);
       if (row && normalizeKeySearch(row.item.name).startsWith(buffer)) {
-        this.#activate(id, true);
+        this.#activate(id, true, 'replace');
         return true;
       }
     }
