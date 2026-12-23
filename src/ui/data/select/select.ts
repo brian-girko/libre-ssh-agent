@@ -13,7 +13,20 @@ import {
   type KeyPickerPreferences,
   type KeySortId,
 } from '../../../shared/key-picker';
-import type { RpcRequest, RpcResponse, SelectionCandidate, SelectionView } from '../../../shared/protocol';
+import {
+  DEFAULT_TIMED_GRANT_MINUTES,
+  isTimedGrantMinutes,
+  type TimedGrantMinutes,
+} from '../../../shared/timed-grant';
+import { destinationDisplayLabel } from '../../../shared/destination';
+import type {
+  RpcRequest,
+  RpcResponse,
+  SelectionAction,
+  SelectionCandidate,
+  SelectionView,
+} from '../../../shared/protocol';
+import { setAccessKeyLabel } from '../../access-key';
 import {
   KEY_LIST_SELECTION_EVENT,
   KeyListView,
@@ -45,13 +58,14 @@ const candidateSummary = byId<HTMLParagraphElement>('candidate-summary');
 const clearFilterButton = byId<HTMLButtonElement>('candidate-clear-filter');
 const candidateEmpty = byId<HTMLParagraphElement>('candidate-empty');
 const candidateList = byId<KeyListView>('candidate-list');
-const rememberRow = byId<HTMLLabelElement>('remember-row');
-const rememberTitle = byId('remember-title');
-const rememberCheckbox = byId<HTMLInputElement>('remember-checkbox');
+const keyPicker = byId<HTMLFieldSetElement>('key-picker');
 const expiryCountdown = byId('expiry-countdown');
 const selectionError = byId('selection-error');
 const denyButton = byId<HTMLButtonElement>('deny-button');
+const sessionButton = byId<HTMLButtonElement>('session-button');
+const timedButton = byId<HTMLButtonElement>('timed-button');
 const sendButton = byId<HTMLButtonElement>('send-button');
+const selectActions = byId<HTMLElement>('select-actions');
 const liveRegion = byId('select-live');
 
 const requestId = new URLSearchParams(window.location.search).get('request');
@@ -65,6 +79,19 @@ let filterQuery = '';
 let visibleCandidates: SelectionCandidate[] = [];
 let filterAnnouncementTimer: ReturnType<typeof setTimeout> | undefined;
 
+function durationLabel(minutes: TimedGrantMinutes): string {
+  if (minutes === 60) return '1 hour';
+  if (minutes > 60) return `${minutes / 60} hours`;
+  return `${minutes} minutes`;
+}
+
+function updateTimedLabel(minutes: TimedGrantMinutes): void {
+  const duration = durationLabel(minutes);
+  setAccessKeyLabel(timedButton, `Send timed: ${duration}`, 't');
+  timedButton.setAttribute('aria-label', `Send selected keys to this destination for ${duration}`);
+  timedButton.title = `Send selected keys to this destination for ${duration}. Further connections skip the picker and these keys sign without confirmation until the timer ends; password-protected keys still ask for their password when signing.`;
+}
+
 async function selectRpc<T>(request: RpcRequest): Promise<T> {
   let response: RpcResponse<T> | undefined;
   try {
@@ -73,7 +100,11 @@ async function selectRpc<T>(request: RpcRequest): Promise<T> {
     throw new Error('The extension worker is not reachable.');
   }
   if (!response) throw new Error('The extension worker did not respond.');
-  if (!response.ok) throw new Error(response.error.message);
+  if (!response.ok) {
+    const error = new Error(response.error.message);
+    (error as Error & { code?: string }).code = response.error.code;
+    throw error;
+  }
   return response.data;
 }
 
@@ -112,14 +143,27 @@ function showExpired(message: string): void {
   closeButton.focus();
 }
 
+function canSelectForDestination(): boolean {
+  return Boolean(currentView && !currentView.unbound && currentView.hostFingerprint != null);
+}
+
 function updateSendButton(): void {
   const count = selected.size;
   const label = count > 0
     ? `Send ${count} key${count === 1 ? '' : 's'}`
     : 'Send selected keys';
   sendButton.textContent = label;
-  sendButton.title = `${label} (Enter)`;
+  sendButton.title = `${label} for this connection and allow them to sign without another confirmation (Enter)`;
   sendButton.disabled = decisionPending || count === 0;
+  const destinationDisabled = decisionPending || count === 0 || !canSelectForDestination();
+  sessionButton.disabled = destinationDisabled;
+  timedButton.disabled = destinationDisabled;
+  if (!canSelectForDestination()) {
+    sessionButton.title = 'An unidentified client cannot be given a timed or session selection.';
+    timedButton.title = 'An unidentified client cannot be given a timed or session selection.';
+  } else {
+    sessionButton.title = 'Send selected keys to this destination until you lock the vault or restart Chrome. Further connections skip the picker and these keys sign without confirmation until then; password-protected keys still ask for their password when signing.';
+  }
 }
 
 function updateCountdown(): void {
@@ -218,9 +262,13 @@ function scheduleFilterAnnouncement(): void {
   }, 350);
 }
 
+function timedMinutesForView(): TimedGrantMinutes {
+  const minutes = currentView?.selectionTimedMinutes;
+  return isTimedGrantMinutes(minutes) ? minutes : DEFAULT_TIMED_GRANT_MINUTES;
+}
+
 function renderActive(view: SelectionView): void {
   const isNewRequest = currentView?.requestId !== view.requestId;
-  currentView = view;
   if (isNewRequest) {
     decisionPending = false;
     selected.clear();
@@ -230,11 +278,11 @@ function renderActive(view: SelectionView): void {
     filterInput.value = '';
     clearFilterAnnouncement();
   }
+  currentView = view;
   loading.hidden = true;
   expired.hidden = true;
   active.hidden = false;
 
-  const label = view.hostLabel?.trim();
   const isUnbound = view.unbound === true;
   const title = isUnbound ? 'Send keys to this unknown client?' : 'Send keys to this destination?';
   document.title = title;
@@ -242,7 +290,7 @@ function renderActive(view: SelectionView): void {
   dialog.removeAttribute('aria-labelledby');
   if (!dialog.open) dialog.showModal();
   requestDetails.hidden = isUnbound;
-  hostLabel.textContent = label && label.length > 0 ? label : 'Unrecognized host';
+  hostLabel.textContent = destinationDisplayLabel(view.hostLabel, view.hostFingerprint);
   hostFingerprint.textContent = view.hostFingerprint ?? 'Unavailable';
   hostKeyType.textContent = view.hostKeyType ?? 'Unavailable';
   forwardingBadge.hidden = !view.isForwarding;
@@ -252,22 +300,10 @@ function renderActive(view: SelectionView): void {
 
   refreshCandidates({ revealFirstSelected: isNewRequest });
 
-  // Remembering only makes sense when the binding was verified.
-  const canRemember = !isUnbound && view.hostFingerprint != null;
-  rememberRow.hidden = !canRemember;
-  if (canRemember) {
-    rememberTitle.textContent = view.firstContact
-      ? 'This destination isn\'t remembered yet'
-      : 'Remembered destination';
-    rememberCheckbox.title = view.firstContact
-      ? 'Tick to save the keys you pick for this exact host key; otherwise you will be asked again next time.'
-      : 'Tick to update what this host gets in the future.';
-  }
-  rememberCheckbox.checked = isUnbound ? false : view.rememberDefault;
-
   selectionError.hidden = true;
   selectionError.textContent = '';
   denyButton.disabled = decisionPending;
+  updateTimedLabel(timedMinutesForView());
   updateSendButton();
 
   if (isNewRequest) {
@@ -302,31 +338,45 @@ async function loadState(): Promise<void> {
   renderActive(view);
 }
 
-async function decide(keyIds: string[]): Promise<void> {
+function setDecisionControlsDisabled(disabled: boolean): void {
+  denyButton.disabled = disabled;
+  sendButton.disabled = disabled || selected.size === 0;
+  const destinationDisabled = disabled || selected.size === 0 || !canSelectForDestination();
+  sessionButton.disabled = destinationDisabled;
+  timedButton.disabled = destinationDisabled;
+}
+
+async function decide(action: SelectionAction, keyIds: string[]): Promise<void> {
   const view = currentView;
   if (!view || decisionPending || !requestId) return;
   clearFilterAnnouncement();
   decisionPending = true;
-  denyButton.disabled = true;
-  sendButton.disabled = true;
+  setDecisionControlsDisabled(true);
   selectionError.hidden = true;
   selectionError.textContent = '';
   const target = view.unbound ? 'this client' : 'this destination';
-  liveRegion.textContent = keyIds.length === 0
+  const count = keyIds.length;
+  const keyText = `${count} key${count === 1 ? '' : 's'}`;
+  const minutes = timedMinutesForView();
+  liveRegion.textContent = count === 0
     ? `Sending no keys to ${target}.`
-    : `Sending ${keyIds.length} key${keyIds.length === 1 ? '' : 's'} to ${target}.`;
+    : action === 'send-session'
+      ? `Sending ${keyText} to ${target} for this session.`
+      : action === 'send-timed'
+        ? `Sending ${keyText} to ${target} for ${durationLabel(minutes)}.`
+        : `Sending ${keyText} to ${target}.`;
   try {
     await selectRpc<null>({
       type: 'select:decide',
       requestId,
       keyIds,
-      remember: view.hostFingerprint != null && rememberCheckbox.checked,
+      action,
+      ...(action === 'send-timed' ? { durationMinutes: minutes } : {}),
     });
     window.close();
   } catch (error) {
     decisionPending = false;
-    denyButton.disabled = false;
-    updateSendButton();
+    setDecisionControlsDisabled(false);
     const message = error instanceof Error ? error.message : 'The selection could not be delivered.';
     selectionError.textContent = message;
     selectionError.hidden = false;
@@ -334,8 +384,17 @@ async function decide(keyIds: string[]): Promise<void> {
   }
 }
 
-denyButton.addEventListener('click', () => void decide([]));
-sendButton.addEventListener('click', () => void decide([...selected]));
+function proceed(action: SelectionAction): void {
+  const view = currentView;
+  if (!view || decisionPending || selected.size === 0) return;
+  if (action !== 'send-once' && !canSelectForDestination()) return;
+  void decide(action, [...selected]);
+}
+
+denyButton.addEventListener('click', () => void decide('send-once', []));
+sendButton.addEventListener('click', () => proceed('send-once'));
+sessionButton.addEventListener('click', () => proceed('send-session'));
+timedButton.addEventListener('click', () => proceed('send-timed'));
 closeButton.addEventListener('click', () => window.close());
 
 function applyFilterFromInput(): void {
@@ -354,7 +413,7 @@ document.addEventListener('keydown', (event) => {
   filterInput.select();
 }, { capture: true });
 
-// Enter always runs the blue primary action (Send). Esc denies separately.
+// Enter always runs the blue primary action (Send once). Esc denies separately.
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || event.isComposing) return;
   if (active.hidden || !dialog.open) return;
@@ -362,8 +421,9 @@ document.addEventListener('keydown', (event) => {
   // Suppress every native Enter action, including activating a secondary
   // button.
   event.preventDefault();
-  if (decisionPending || selected.size === 0) return;
-  void decide([...selected]);
+  if (decisionPending) return;
+  if (selected.size === 0) return;
+  proceed('send-once');
 });
 
 filterInput.addEventListener('input', applyFilterFromInput);
@@ -403,7 +463,7 @@ candidateList.addEventListener(KEY_LIST_SELECTION_EVENT, (event) => {
 // Esc denies the request rather than silently dismissing it.
 dialog.addEventListener('cancel', (event) => {
   event.preventDefault();
-  if (currentView) void decide([]);
+  if (currentView) void decide('send-once', []);
   else window.close();
 });
 
@@ -419,6 +479,7 @@ setInterval(updateCountdown, 250);
 
 populateSortOptions();
 sortSelect.value = sortChoice;
+setAccessKeyLabel(sessionButton, 'Send for session', 's');
 showLoading();
 void init();
 

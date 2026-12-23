@@ -146,14 +146,17 @@ export interface AgentSettings {
   alwaysConfirmSelection: boolean;
   allowForwarding: boolean;
   unboundPolicy: UnboundPolicy;
-  timedGrantMinutes: TimedGrantMinutes;
+  // Timed destination key selection and timed key decryption are separate.
+  selectionTimedMinutes: TimedGrantMinutes;
+  decryptionTimedMinutes: TimedGrantMinutes;
 }
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   alwaysConfirmSelection: true,
   allowForwarding: false,
   unboundPolicy: 'ask',
-  timedGrantMinutes: DEFAULT_TIMED_GRANT_MINUTES,
+  selectionTimedMinutes: DEFAULT_TIMED_GRANT_MINUTES,
+  decryptionTimedMinutes: DEFAULT_TIMED_GRANT_MINUTES,
 };
 
 export function defaultAgentSettings(): AgentSettings {
@@ -303,9 +306,18 @@ function validateSettings(value: unknown): AgentSettings {
       ? raw.allowForwarding
       : DEFAULT_AGENT_SETTINGS.allowForwarding,
     unboundPolicy: normalizeUnboundPolicy(raw.unboundPolicy),
-    timedGrantMinutes: isTimedGrantMinutes(raw.timedGrantMinutes)
-      ? raw.timedGrantMinutes
-      : DEFAULT_AGENT_SETTINGS.timedGrantMinutes,
+    // Older vaults stored one timed duration for both purposes; keep it as the
+    // starting value for both independent settings.
+    selectionTimedMinutes: isTimedGrantMinutes(raw.selectionTimedMinutes)
+      ? raw.selectionTimedMinutes
+      : isTimedGrantMinutes(raw.timedGrantMinutes)
+        ? raw.timedGrantMinutes
+        : DEFAULT_AGENT_SETTINGS.selectionTimedMinutes,
+    decryptionTimedMinutes: isTimedGrantMinutes(raw.decryptionTimedMinutes)
+      ? raw.decryptionTimedMinutes
+      : isTimedGrantMinutes(raw.timedGrantMinutes)
+        ? raw.timedGrantMinutes
+        : DEFAULT_AGENT_SETTINGS.decryptionTimedMinutes,
   };
 }
 

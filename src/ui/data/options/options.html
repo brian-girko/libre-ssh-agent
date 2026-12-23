@@ -112,14 +112,6 @@
 
       <form id="agent-settings-form" novalidate hidden>
         <label class="toggle-row">
-          <input type="checkbox" id="setting-confirm">
-          <span>
-            <span class="toggle-title">Ask before sending keys</span>
-            <span class="hint">Show the key picker for every verified destination. When this is off, remembered destinations advertise their keys without a prompt; new and unidentified clients still ask once.</span>
-          </span>
-        </label>
-
-        <label class="toggle-row">
           <input type="checkbox" id="setting-forwarding">
           <span>
             <span class="toggle-title">Allow forwarded agent connections</span>
@@ -134,18 +126,29 @@
             <option value="offer-all">Offer all keys without asking</option>
             <option value="none">Offer no keys</option>
           </select>
-          <p class="hint">Applies to <code>ssh-add</code>, non-OpenSSH clients, and connections where the host key signature could not be verified. Asking opens the picker with every unlocked key and offers nothing until you choose; offering all keys skips the picker but still confirms each signature.</p>
+          <p class="hint">Applies to <code>ssh-add</code>, non-OpenSSH clients, and connections where the host key signature could not be verified. Asking opens the picker with every unlocked key, offers nothing until you choose, and then lets the chosen keys sign on that connection without further confirmation; offering all keys skips the picker but still confirms each signature.</p>
         </div>
 
         <div class="field">
-          <label for="setting-timed-grant">Timed approval duration</label>
-          <select id="setting-timed-grant">
+          <label for="setting-timed-selection">Timed destination selection duration</label>
+          <select id="setting-timed-selection">
             <option value="5">5 minutes</option>
             <option value="15">15 minutes</option>
             <option value="60">1 hour</option>
             <option value="240">4 hours</option>
           </select>
-          <p class="hint">How long the timed approval button grants access in signing prompts. You can still choose a single approval or a session approval instead.</p>
+          <p class="hint">How long the timed option in the destination picker lets that destination use its selected keys without reopening the picker. While active, those keys also sign without a confirmation window; password-protected keys still ask for their password when they are not decrypted.</p>
+        </div>
+
+        <div class="field">
+          <label for="setting-timed-decryption">Timed key decryption duration</label>
+          <select id="setting-timed-decryption">
+            <option value="5">5 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="60">1 hour</option>
+            <option value="240">4 hours</option>
+          </select>
+          <p class="hint">How long a password-protected key stays decrypted in worker memory after you choose the timed option in a signing prompt. This is separate from key selection; signatures still open the confirmation window unless this connection was authorized from the picker or an active destination selection covers the key.</p>
         </div>
 
         <p class="form-error" id="agent-settings-error" role="alert" hidden></p>
@@ -157,13 +160,13 @@
 
     <section class="card" aria-labelledby="destinations-heading">
       <div class="section-head">
-        <h2 id="destinations-heading">Destinations</h2>
-        <span id="destination-count" class="badge">0 remembered</span>
+        <h2 id="destinations-heading">Destination selections</h2>
+        <span id="destination-count" class="badge">0 active</span>
       </div>
-      <p class="lede">When a client completes a key exchange through the agent, the agent can show you which keys to offer that server. Remembered destinations preselect their keys next time. Change selection behavior above.</p>
+      <p class="lede">Timed and session selections let that destination use their keys without opening the picker, and those keys sign without a confirmation window, until they expire, you lock the vault, or you remove them. Password-protected keys still ask for their password when they are not decrypted. Every remote account on that server shares the same host key, so all of them can use the selected keys. “Send once” in the picker is never stored here, but it authorizes signing with the selected keys for that connection only.</p>
 
       <p class="form-error" id="destinations-error" role="alert" hidden></p>
-      <p id="destinations-empty" class="empty">No remembered destinations yet. Pick keys in the destination prompt and tick “Remember this selection” to add one.</p>
+      <p id="destinations-empty" class="empty">No active destination selections. Choose “Send timed” or “Send session” in the destination picker to add one.</p>
       <ul class="destination-list" id="destinations-list"></ul>
     </section>
 
@@ -187,22 +190,6 @@
       <p class="muted" id="version-line"></p>
     </footer>
   </main>
-
-  <dialog id="host-dialog" aria-labelledby="host-dialog-title">
-    <form id="host-form" class="dialog-body" novalidate>
-      <h2 id="host-dialog-title">Name this destination</h2>
-      <p class="hint" id="host-dialog-fingerprint"></p>
-      <div class="field">
-        <label for="host-label-input">Label</label>
-        <input id="host-label-input" name="label" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Production web server">
-      </div>
-      <p class="form-error" id="host-error" role="alert" hidden></p>
-      <div class="dialog-actions">
-        <button type="button" class="btn" id="host-cancel" accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>
-        <button type="submit" class="btn btn-primary" id="host-submit">Save label</button>
-      </div>
-    </form>
-  </dialog>
 
   <dialog id="export-dialog" aria-labelledby="export-dialog-title">
     <form id="export-form" class="dialog-body" novalidate>

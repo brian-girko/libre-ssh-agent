@@ -6,10 +6,10 @@ import type {
   AgentStatus,
   PrivateKeyExportAuthorization,
   PrivateKeyExportResult,
+  DecryptedKeyInfo,
   PublicKeyInfo,
   RpcRequest,
   RpcResponse,
-  SessionGrantInfo,
   UiState,
 } from '../../../shared/protocol';
 import { buildKeepassAutomationKey } from '../../../shared/keepass';
@@ -448,7 +448,7 @@ async function refresh(): Promise<void> {
 }
 
 function render(state: UiState): void {
-  const { vault, agent, keys, sessionGrants } = state;
+  const { vault, agent, keys, decryptedKeys } = state;
   // A side panel can stay open across an extension reload. Fall back to empty
   // values if an older worker response omits newer fields.
   const nextKeepassId = typeof state.keepassHelper?.effectiveId === 'string' && state.keepassHelper.effectiveId
@@ -518,7 +518,7 @@ function render(state: UiState): void {
   const autoLockEnabled = state.autoLockEnabled === true;
   if (screen === 'unlocked') {
     renderAgent(agent);
-    renderGrants(sessionGrants);
+    renderDecryptedKeys(decryptedKeys);
     renderKeys(keys);
     const minutes = Math.max(1, Math.round(vault.autoLockMs / 60_000));
     autoLockNote.textContent = autoLockEnabled
@@ -572,54 +572,54 @@ function renderAgent(agent: AgentStatus): void {
   }
 }
 
-function grantMetaText(grant: SessionGrantInfo, now = Date.now()): string {
-  const granted = `any local application · granted ${formatTime(grant.grantedAt)}`;
-  return grant.expiresAt == null
-    ? `${granted} · until you lock or restart`
-    : `${granted} · expires ${formatGrantRemaining(grant.expiresAt, now)}`;
+function decryptedKeyMetaText(key: DecryptedKeyInfo, now = Date.now()): string {
+  const decrypted = `decrypted ${formatTime(key.decryptedAt)} · signatures still confirmed unless this connection or a destination selection allows it`;
+  return key.expiresAt == null
+    ? `${decrypted} · until you lock or restart`
+    : `${decrypted} · expires ${formatGrantRemaining(key.expiresAt, now)}`;
 }
 
-function renderGrants(grants: SessionGrantInfo[]): void {
-  grantsCard.hidden = grants.length === 0;
+function renderDecryptedKeys(keys: DecryptedKeyInfo[]): void {
+  grantsCard.hidden = keys.length === 0;
   grantsList.replaceChildren();
-  for (const grant of grants) {
+  for (const entry of keys) {
     const item = document.createElement('li');
     const key = document.createElement('span');
     key.className = 'grant-app';
-    key.textContent = grant.keyName;
+    key.textContent = entry.keyName;
     const meta = document.createElement('span');
     meta.className = 'grant-meta';
-    if (grant.expiresAt == null) {
-      meta.textContent = grantMetaText(grant);
+    if (entry.expiresAt == null) {
+      meta.textContent = decryptedKeyMetaText(entry);
     } else {
-      meta.dataset.expiresAt = String(grant.expiresAt);
-      meta.title = `Expires at ${formatTimeWithSeconds(grant.expiresAt)}`;
-      meta.textContent = grantMetaText(grant);
+      meta.dataset.expiresAt = String(entry.expiresAt);
+      meta.title = `Expires at ${formatTimeWithSeconds(entry.expiresAt)}`;
+      meta.textContent = decryptedKeyMetaText(entry);
     }
     item.append(key, meta);
     grantsList.append(item);
   }
 }
 
-function updateGrantExpiries(): void {
+function updateDecryptionExpiries(): void {
   let refreshNeeded = false;
   for (const meta of Array.from(grantsList.querySelectorAll<HTMLElement>('[data-expires-at]'))) {
     const expiresAt = Number(meta.dataset.expiresAt);
     if (!Number.isFinite(expiresAt)) continue;
-    const grant = currentState?.sessionGrants.find((item) => item.expiresAt === expiresAt);
-    if (!grant) continue;
-    meta.textContent = grantMetaText(grant);
+    const entry = currentState?.decryptedKeys.find((item) => item.expiresAt === expiresAt);
+    if (!entry) continue;
+    meta.textContent = decryptedKeyMetaText(entry);
     if (Date.now() >= expiresAt && meta.dataset.expired !== 'true') {
       meta.dataset.expired = 'true';
       refreshNeeded = true;
     }
   }
-  // The worker removes expired grants through timers, but refresh as a
+  // The worker removes expired decrypted keys through timers, but refresh as a
   // fallback if a broadcast was missed while the panel was open.
   if (refreshNeeded) void refresh();
 }
 
-setInterval(updateGrantExpiries, 15_000);
+setInterval(updateDecryptionExpiries, 15_000);
 
 function makeButton(label: string, ariaLabel: string, className: string, onClick: () => void, accessKey: string): HTMLButtonElement {
   const button = document.createElement('button');
@@ -937,10 +937,10 @@ reconnectButton.addEventListener('click', () => {
 });
 
 revokeGrantsButton.addEventListener('click', () => {
-  void withButton(revokeGrantsButton, 'Revoking…', async () => {
+  void withButton(revokeGrantsButton, 'Forgetting…', async () => {
     try {
-      await rpc<null>({ type: 'ui:revoke-session-grants' });
-      announce('All active grants revoked.');
+      await rpc<null>({ type: 'ui:revoke-decrypted-keys' });
+      announce('All decrypted keys forgotten.');
       await refresh();
     } catch (error) {
       announce(errorMessage(error));
@@ -1209,7 +1209,7 @@ deleteForm.addEventListener('submit', (event) => {
     try {
       await rpc<null>({ type: 'key:delete', id });
       deleteDialog.close();
-      announce('Key deleted and its active grants revoked.');
+      announce('Key deleted.');
       await refresh();
     } catch (error) {
       setFormError(deleteError, errorMessage(error));

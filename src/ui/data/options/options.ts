@@ -8,7 +8,7 @@ import {
   MAX_BACKUP_FILE_BYTES,
   type AgentSettings,
   type BackupExportResult,
-  type HostMappingView,
+  type DestinationSelectionView,
   type RpcRequest,
   type RpcResponse,
   type UiState,
@@ -99,10 +99,10 @@ const sshAgentPathGenerate = byId<HTMLButtonElement>('ssh-agent-path-generate');
 
 const agentLockedNotice = byId('agent-settings-locked');
 const agentForm = byId<HTMLFormElement>('agent-settings-form');
-const settingConfirm = byId<HTMLInputElement>('setting-confirm');
 const settingForwarding = byId<HTMLInputElement>('setting-forwarding');
 const settingUnbound = byId<HTMLSelectElement>('setting-unbound');
-const settingTimedGrant = byId<HTMLSelectElement>('setting-timed-grant');
+const settingTimedSelection = byId<HTMLSelectElement>('setting-timed-selection');
+const settingTimedDecryption = byId<HTMLSelectElement>('setting-timed-decryption');
 const agentSettingsError = byId('agent-settings-error');
 const agentSettingsSave = byId<HTMLButtonElement>('agent-settings-save');
 
@@ -110,13 +110,6 @@ const destinationCount = byId('destination-count');
 const destinationsList = byId<HTMLUListElement>('destinations-list');
 const destinationsEmpty = byId('destinations-empty');
 const destinationsError = byId('destinations-error');
-const hostDialog = byId<HTMLDialogElement>('host-dialog');
-const hostForm = byId<HTMLFormElement>('host-form');
-const hostLabelInput = byId<HTMLInputElement>('host-label-input');
-const hostDialogFingerprint = byId('host-dialog-fingerprint');
-const hostError = byId('host-error');
-const hostCancel = byId<HTMLButtonElement>('host-cancel');
-const hostSubmit = byId<HTMLButtonElement>('host-submit');
 
 const backupUnavailable = byId('backup-unavailable');
 const backupError = byId('backup-error');
@@ -144,7 +137,7 @@ let keepassDirty = false;
 let autoLockDirty = false;
 let sshAgentPathDirty = false;
 let agentDirty = false;
-let renameHostFingerprint: string | null = null;
+let legacyAlwaysConfirmSelection = true;
 let exportBusy = false;
 let importBusy = false;
 let pendingImportText: string | null = null;
@@ -172,17 +165,20 @@ function normalizeUnboundPolicy(value: unknown): AgentSettings['unboundPolicy'] 
   return 'ask';
 }
 
-function normalizeTimedGrant(value: unknown): AgentSettings['timedGrantMinutes'] {
+function normalizeTimed(value: unknown): AgentSettings['selectionTimedMinutes'] {
   const minutes = typeof value === 'string' ? Number(value) : value;
   return isTimedGrantMinutes(minutes) ? minutes : DEFAULT_TIMED_GRANT_MINUTES;
 }
 
 function applyAgentSettings(settings: Partial<AgentSettings> | null | undefined): void {
   const value = settings ?? {};
-  settingConfirm.checked = value.alwaysConfirmSelection === true;
+  legacyAlwaysConfirmSelection = typeof value.alwaysConfirmSelection === 'boolean'
+    ? value.alwaysConfirmSelection
+    : true;
   settingForwarding.checked = value.allowForwarding === true;
   settingUnbound.value = normalizeUnboundPolicy(value.unboundPolicy);
-  settingTimedGrant.value = String(normalizeTimedGrant(value.timedGrantMinutes));
+  settingTimedSelection.value = String(normalizeTimed(value.selectionTimedMinutes));
+  settingTimedDecryption.value = String(normalizeTimed(value.decryptionTimedMinutes));
 }
 
 function makeButton(label: string, ariaLabel: string, className: string, onClick: () => void, accessKey: string): HTMLButtonElement {
@@ -195,13 +191,17 @@ function makeButton(label: string, ariaLabel: string, className: string, onClick
   return button;
 }
 
-function renderDestinations(mappings: HostMappingView[]): void {
-  destinationCount.textContent = `${mappings.length} remembered`;
-  destinationsEmpty.hidden = mappings.length > 0;
+function selectionExpiryText(selection: DestinationSelectionView): string {
+  if (selection.mode === 'session' || selection.expiresAt == null) return 'Until you lock the vault or restart Chrome';
+  return `Until ${new Date(selection.expiresAt).toLocaleTimeString()}`;
+}
+
+function renderDestinations(selections: DestinationSelectionView[]): void {
+  destinationCount.textContent = `${selections.length} active`;
+  destinationsEmpty.hidden = selections.length > 0;
   destinationsList.replaceChildren();
 
-  for (const mapping of mappings) {
-    const label = mapping.label && mapping.label.length > 0 ? mapping.label : 'Unnamed destination';
+  for (const selection of selections) {
     const item = document.createElement('li');
     item.className = 'destination-card';
 
@@ -209,55 +209,48 @@ function renderDestinations(mappings: HostMappingView[]): void {
     head.className = 'destination-head';
     const name = document.createElement('span');
     name.className = 'destination-name';
-    name.textContent = label;
+    name.textContent = selection.label && selection.label.length > 0 ? selection.label : 'Verified destination';
     const badge = document.createElement('span');
     badge.className = 'badge';
-    badge.textContent = mapping.keyType;
+    badge.textContent = selection.mode === 'session' ? 'Session' : 'Timed';
     head.append(name, badge);
 
     const fingerprint = document.createElement('code');
     fingerprint.className = 'destination-fingerprint';
-    fingerprint.textContent = mapping.fingerprint;
+    fingerprint.textContent = `${selection.keyType} · ${selection.fingerprint}`;
 
     const keys = document.createElement('p');
     keys.className = 'destination-keys';
-    keys.textContent = mapping.keyNames.length > 0
-      ? `Keys: ${mapping.keyNames.join(', ')}`
+    keys.textContent = selection.keyNames.length > 0
+      ? `Keys: ${selection.keyNames.join(', ')}`
       : 'No keys available. The next connection offers nothing.';
+
+    const expiry = document.createElement('p');
+    expiry.className = 'destination-keys';
+    expiry.textContent = selectionExpiryText(selection);
 
     const actions = document.createElement('div');
     actions.className = 'destination-actions';
     actions.append(
-      makeButton('Rename', `Rename ${label}`, '', () => openHostDialog(mapping), 'n'),
-      makeButton('Forget', `Forget ${label}`, 'btn-quiet danger-text', () => {
-        void forgetHost(mapping);
+      makeButton('Remove', 'Remove destination selection', 'btn-quiet danger-text', () => {
+        void removeSelection(selection);
       }, 'o'),
     );
 
-    item.append(head, fingerprint, keys, actions);
+    item.append(head, fingerprint, keys, expiry, actions);
     destinationsList.append(item);
   }
 }
 
-async function forgetHost(mapping: HostMappingView): Promise<void> {
+async function removeSelection(selection: DestinationSelectionView): Promise<void> {
   setFormError(destinationsError, null);
   try {
-    await rpc<null>({ type: 'ui:remove-host', fingerprint: mapping.fingerprint });
-    announce('Destination forgotten. The next connection from it will ask again.');
+    await rpc<null>({ type: 'ui:remove-destination-selection', fingerprint: selection.fingerprint });
+    announce('Destination selection removed. The next connection from it will ask again.');
     await refresh();
   } catch (error) {
     setFormError(destinationsError, errorMessage(error));
   }
-}
-
-function openHostDialog(mapping: HostMappingView): void {
-  renameHostFingerprint = mapping.fingerprint;
-  hostLabelInput.value = mapping.label ?? '';
-  hostDialogFingerprint.textContent = mapping.fingerprint;
-  setFormError(hostError, null, hostLabelInput);
-  hostDialog.showModal();
-  hostLabelInput.focus();
-  hostLabelInput.select();
 }
 
 function render(state: UiState): void {
@@ -313,7 +306,7 @@ function render(state: UiState): void {
     agentForm.hidden = false;
     if (!agentDirty) applyAgentSettings(state.settings);
   }
-  renderDestinations(Array.isArray(state.hostMappings) ? state.hostMappings : []);
+  renderDestinations(Array.isArray(state.destinationSelections) ? state.destinationSelections : []);
 }
 
 async function refresh(): Promise<void> {
@@ -567,29 +560,6 @@ customKeepassInput.addEventListener('input', () => {
   setFormError(keepassError, null, customKeepassInput);
 });
 
-hostCancel.addEventListener('click', () => hostDialog.close());
-hostDialog.addEventListener('close', () => {
-  renameHostFingerprint = null;
-  setFormError(hostError, null, hostLabelInput);
-});
-hostForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-  if (!renameHostFingerprint) return;
-  const fingerprintValue = renameHostFingerprint;
-  const label = hostLabelInput.value.trim();
-  setFormError(hostError, null, hostLabelInput);
-  void withButton(hostSubmit, 'Saving…', async () => {
-    try {
-      await rpc<null>({ type: 'ui:update-host', fingerprint: fingerprintValue, label });
-      hostDialog.close();
-      announce('Destination label saved.');
-      await refresh();
-    } catch (error) {
-      setFormError(hostError, errorMessage(error), hostLabelInput);
-    }
-  });
-});
-
 settingAutoLock.addEventListener('change', () => {
   autoLockDirty = true;
   setFormError(autoLockError, null);
@@ -647,7 +617,7 @@ sshAgentPathGenerate.addEventListener('click', () => {
   });
 });
 
-for (const control of [settingConfirm, settingForwarding, settingUnbound, settingTimedGrant]) {
+for (const control of [settingForwarding, settingUnbound, settingTimedSelection, settingTimedDecryption]) {
   control.addEventListener('change', () => {
     agentDirty = true;
     setFormError(agentSettingsError, null);
@@ -657,10 +627,11 @@ for (const control of [settingConfirm, settingForwarding, settingUnbound, settin
 agentForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const settings: AgentSettings = {
-    alwaysConfirmSelection: settingConfirm.checked,
+    alwaysConfirmSelection: legacyAlwaysConfirmSelection,
     allowForwarding: settingForwarding.checked,
     unboundPolicy: normalizeUnboundPolicy(settingUnbound.value),
-    timedGrantMinutes: normalizeTimedGrant(settingTimedGrant.value),
+    selectionTimedMinutes: normalizeTimed(settingTimedSelection.value),
+    decryptionTimedMinutes: normalizeTimed(settingTimedDecryption.value),
   };
   setFormError(agentSettingsError, null);
   void withButton(agentSettingsSave, 'Saving…', async () => {

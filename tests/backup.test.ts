@@ -70,7 +70,8 @@ async function makePayload(): Promise<BackupPayload> {
       alwaysConfirmSelection: false,
       allowForwarding: true,
       unboundPolicy: 'offer-all',
-      timedGrantMinutes: 60,
+      selectionTimedMinutes: 60,
+      decryptionTimedMinutes: 15,
     },
   });
   const customId = normalizeCustomKeepassHelperId('bfmglfdehkodoiinbclgoppembjfgjkj');

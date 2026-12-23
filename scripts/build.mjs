@@ -85,7 +85,7 @@ const manifest = {
   version: pkg.version,
   description: 'An SSH agent with an encrypted key vault that asks for approval before any application signs.',
   minimum_chrome_version: '137',
-  permissions: ['nativeMessaging', 'storage', 'sidePanel', 'alarms'],
+  permissions: ['nativeMessaging', 'storage', 'sidePanel', 'alarms', 'notifications', 'contextMenus'],
   background: {
     service_worker: 'background.js',
     type: 'module',

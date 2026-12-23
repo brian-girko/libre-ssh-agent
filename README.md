@@ -3,8 +3,11 @@
 A Manifest V3 Chrome extension that acts as an SSH agent for Linux and macOS. It
 keeps Ed25519, ECDSA P-384, and RSA private keys encrypted in
 `chrome.storage.local` under a master password, asks which keys each SSH
-destination may see, and asks you to approve every signature an application
-requests.
+destination may see, and normally asks you to approve each signature an
+application requests. An explicit **Send selected keys** picker choice
+authorizes signing with those keys for that connection, and an active timed or
+session destination selection authorizes its keys for that destination, both
+without the confirmation window.
 
 There is **no helper binary, child process, or daemon**. The entire SSH agent
 server runs inside the stock
@@ -23,7 +26,7 @@ stock native-client host process (com.add0n.node)
       │  JSON messages via native-client push() / post-message
       ▼
 extension service worker
-  - per-key private-key encryption, WebCrypto signing, approval queue, session grants
+  - per-key private-key encryption, WebCrypto signing, approval queue, destination selections, key decryption cache
       ├── side panel (data/sidepanel/sidepanel.html)
       └── confirmation window (data/confirm/confirm.html)
 ```
@@ -85,37 +88,59 @@ other host access. There is no extra binary to download, sign, or install.
   one. The vault stays locked while every private key is re-encrypted under a
   fresh master key and salt; the old password stops working, and existing SSH
   key passwords are unchanged.
-- Lists unlocked public keys to SSH clients. Every signing request opens a
-  dedicated confirmation window showing the key name, fingerprint, signature
-  algorithm, and (when OpenSSH reports it) the destination host key. For a
-  password-protected key, the confirmation window also asks for the key
-  password; a missing or wrong password keeps the request pending for retry.
-  Allow once and Reject discard the password and decrypted key immediately. A
-  timed or session approval keeps the decrypted signing key in worker memory
-  only for that grant's lifetime, so later uses covered by the grant need
-  neither a prompt nor the key password. The password itself is never stored.
-- Restricts which keys are advertised per SSH connection using the
-  `session-bind@openssh.com` host binding (see below). Connections without a
-  verified destination still open the picker so you can choose their keys.
-- Approval choices:
+- Lists unlocked public keys to SSH clients and restricts them per destination
+  using the `session-bind@openssh.com` host binding (see below). Key selection
+  and key decryption are independent: choosing keys for a destination never
+  asks for a password or decrypts a key.
+- A signing request authorized by an explicit **Send selected keys** picker
+  choice for that connection, or covered by an active timed or session
+  destination selection, signs immediately when the key is usable: an
+  unprotected key, or a password-protected key that is currently decrypted.
+  Every other signing request opens a dedicated confirmation window showing the key name,
+  fingerprint, signature algorithm, and (when OpenSSH reports it) the
+  destination host key. For an unprotected key or an already-decrypted key, the
+  window offers **Allow once** and **Reject**. For a password-protected key
+  that is not yet decrypted, it also asks for the key password and offers
+  **Decrypt once**, **For session**, and **Timed: Nm** (for example **Timed:
+  15m**). A missing or wrong password keeps the request pending for retry.
+  Decrypting for a timer or session keeps only the decrypted signing key in
+  worker memory for that lifetime; future signatures still open the
+  confirmation window (without the password field) unless the connection is
+  picker-authorized or an active destination selection covers the key.
+  Passwords are never stored.
+- The destination picker offers **Send selected keys** (this connection only),
+  **Send for session**, and **Send timed: N minutes**. **Send selected keys**
+  authorizes those keys on that connection only, until the connection closes,
+  the vault locks, or a new prompt replaces the choice; nothing is stored.
+  Timed and session choices are stored per destination, and while active they
+  let future connections to that destination skip the picker and allow the
+  selected keys to sign without the confirmation window (password-protected
+  keys still ask for their password when they are not decrypted).
+- Approval and decryption choices in the confirmation window:
   - **Reject** — rejects the request; Esc also rejects.
-  - **Allow once** — the blue primary action, focused when a normal prompt opens
-    and activated by Enter.
-  - **Timed approval** — skips further prompts for that key for **any local
-    application** until the configured period ends. Choose 5 minutes, 15
-    minutes, 1 hour, or 4 hours under **Timed approval duration** in Settings;
-    the final button shows the selected period. The period starts after the
-    approved signature is produced. Locking the vault, revoking grants, deleting
-    the key, or restarting Chrome/the worker/native host ends it early. Expiry
-    is enforced by the worker against a monotonic deadline, so changing the
-    system clock does not extend it. See the limitation below.
-  - **Allow for this session** — skips further prompts for that key for **any
-    local application** until you lock the vault, revoke grants, or
-    Chrome/extension restarts. See the limitation below.
+  - **Allow once** — the blue primary action, focused when the prompt opens and
+    activated by Enter. For a protected key not yet decrypted this is shown as
+    **Decrypt once** and forgets the decrypted key after signing.
+  - **For session** — asks for the password, signs once, and keeps the
+    decrypted key in worker memory until you lock the vault, choose **Forget
+    all** in the side panel, or restart Chrome. Not offered for unprotected or
+    already-decrypted keys.
+  - **Timed: Nm** — asks for the password, signs once, and keeps the
+    decrypted key for the configured **Timed key decryption duration** (5
+    minutes, 15 minutes, 1 hour, or 4 hours in Settings). The button shows the
+    selected period in short form (5m, 15m, 1h, or 4h). Expiry is enforced
+    against a monotonic deadline, so changing the system clock does not extend
+    it.
   - For a password-protected key, the prompt starts with focus in the key
     password field. Forward Tab moves to the KeePassHelper fill button when
-    available, then Allow once, Reject, Allow for this session, and the timed
-    approval button before wrapping.
+    available, then the action buttons.
+- The side panel lists currently decrypted keys with their remaining time;
+  **Forget all** clears them. Right-click the extension's toolbar action and
+  choose **Forget passwords and decrypted keys** to clear them and their
+  decryption timers from anywhere. Choose **Forget all key selections** to clear
+  active timed/session destination selections, per-connection picker
+  authorizations, and remembered last-choice defaults. The two actions are
+  independent.
 - Denies on timeout (60 seconds), window close, client disconnect, vault lock,
   worker restart, or native-host disconnect. Closing the window with requests
   queued denies all of them.
@@ -129,8 +154,8 @@ other host access. There is no extra binary to download, sign, or install.
   Multiple requests share the popup. Closing the popup refuses its waiting
   requests; closing it does not open it again in a loop, though a later new
   request can. Requests arriving when no vault exists still receive no keys.
-  Remembered destination mappings and agent settings remain visible and
-  editable on the Settings page while locked.
+  Active destination selections are cleared by locking; agent settings remain
+  visible and editable on the Settings page while locked.
 - Optionally reads the vault master password and password-protected key
   passwords from the
   [KeePassHelper](https://webextension.org/listing/keepass-helper.html) browser
@@ -157,12 +182,13 @@ or equivalent). Therefore, with no helper component:
 - The confirmation window cannot show which executable or terminal is asking.
   It shows the key, fingerprint, signature type, and a reminder to approve only
   an action you started.
-- Timed and session grants are necessarily scoped to the key, not to an app.
-  They let any process running as your OS user sign with that key without a
-  prompt until the timer ends (timed grants) or until you lock, revoke, or
-  restart Chrome (session grants). The side panel lists active grants with their
-  remaining time and can revoke them; the confirmation prompt explains this
-  before you click it.
+- A decrypted key is necessarily scoped to the key, not to an app. Until its
+  timer ends or you lock/forget/restart, any process running as your OS user can
+  use it; the password is not asked again while the key stays decrypted.
+  Signatures still open the confirmation window unless the connection was
+  authorized from the picker or an active destination selection covers the key,
+  in which case they sign without a window. The side panel lists decrypted
+  keys with their remaining time and can forget them.
 
 Socket permissions still stop other OS users from connecting, but they cannot
 distinguish among processes running as you. If you need per-executable approval,
@@ -180,45 +206,89 @@ sign request. The worker verifies the KEX signature with WebCrypto (Ed25519,
 RSA SHA-2, ECDSA P-256/P-384/P-521) before trusting it.
 
 The destination is identified by the **host key fingerprint**, never by a
-hostname. A destination is remembered as `{host key fingerprint, key type,
-optional label, selected key ids}` as plaintext local metadata.
+hostname. A verified destination with no saved label is shown as **Verified
+destination (unnamed)**; only clients without a verified host key are called
+unidentified. One host key can be shared by different remote accounts such as
+`root@example.com` and `user@example.com`; a per-destination selection therefore
+applies to every account on that server.
+
+Key selection and key decryption are separate:
+
+- **Key selection** chooses which keys a connection or destination may use and
+  for how long. **Send selected keys** authorizes its chosen keys for that
+  connection; an active timed or session selection authorizes its keys across
+  connections, both without a confirmation window once the key is usable.
+- **Key decryption** only happens later, inside the signing confirmation window.
+  Deciding which keys to offer never asks for a key password and never decrypts
+  a key.
 
 When an identity list is requested:
 
-- **Verified destination, remembered.** The destination picker lists every
-  unlocked key with the remembered keys preselected. You can add or remove keys
-  for this connection; ticking "Remember this selection" updates the stored
-  mapping.
-- **Verified destination, not remembered yet.** The picker lists every unlocked
-  key without a remembered selection (the first key is selected as the current
-  choice) and explains that the destination isn't remembered yet. Choose one or
-  many keys and tick "Remember this selection" (unchecked by default) to map
-  this host key to them for future connections. Choosing nothing and pressing
-  **Deny**, closing the window, or letting the 2-minute timeout expire offers no
-  keys.
+- **Verified destination with an active timed or session selection.** Its
+  selected keys are advertised without opening the picker, and those keys sign
+  without a confirmation window when they are unprotected or already decrypted.
+  Timed selections expire after the configured **Timed destination selection
+  duration**; session selections last until you lock the vault, remove the
+  selection in **Settings → Destination selections**, or Chrome/extension
+  restarts. Locking clears all selections.
+- **Verified destination without an active selection.** The picker lists every
+  unlocked key, with the keys you last sent to that destination pre-selected
+  when they are still available. Choose one or many keys, then choose how long
+  the selection applies. Choosing nothing and pressing **Deny**, closing the
+  window, or letting the 2-minute timeout expire offers no keys and leaves the
+  remembered keys unchanged.
 - **Forwarded connection.** These are controlled by a server at the far end of
   an SSH chain, so they receive no keys unless **Allow forwarded agent
   connections** is enabled on the Settings page. If enabled, they go through the
-  same picker and mapping rules.
+  same picker and selection rules.
 - **Unbound connection.** `ssh-add`, non-OpenSSH clients, clients without
   session-bind, and connections whose KEX signature fails verification have no
   trusted destination. With the default **Clients with no destination** setting
-  (**Ask me which keys to offer**), the picker lists every unlocked key without
-  a remembered selection, hides the destination details and remember checkbox,
-  and warns that any local process using the agent socket can appear this way.
-  Choosing keys restricts that connection the same way as a verified
-  destination, but cannot be remembered. Setting **Clients with no destination**
-  to **Offer all keys without asking** advertises every unlocked key with no
-  picker (signatures still require normal confirmation), and **Offer no keys**
-  disables the picker and answers such clients with no keys. Older vaults that
-  stored `all` for the previous "ask" behavior load as **Ask me which keys to
-  offer**. These destination settings live on the extension's **Settings** page,
-  opened from the **Settings** button in the side panel header or from Chrome's
-  extension details page.
-- **Ask before sending keys.** On (default) means every verified destination
-  shows the picker. Turned off, a remembered destination advertises only its
-  remembered keys without a window; new destinations and unbound clients still
-  ask once.
+  (**Ask me which keys to offer**), the picker lists every unlocked key with
+  nothing selected, hides the destination details, and warns that any local
+  process using the agent socket can appear this way. Choosing keys restricts
+  and authorizes signing on that connection the same way as a verified
+  destination but is always connection-only. Setting **Clients with no destination** to **Offer all keys
+  without asking** advertises every unlocked key with no picker (signatures
+  still require confirmation), and **Offer no keys** disables the picker and
+  answers such clients with no keys. Older vaults that stored `all` for the
+  previous "ask" behavior load as **Ask me which keys to offer**. These
+  destination settings live on the extension's **Settings** page, opened from
+  the **Settings** button in the side panel header or from Chrome's extension
+  details page.
+
+The destination picker offers three ways to proceed with the selected keys:
+
+- **Send selected keys** (blue primary action, Enter) sends the keys for this
+  connection only and authorizes signatures with them until the connection
+  closes, the vault locks, or a new prompt replaces the choice. Nothing is
+  stored.
+- **Send for session** stores the selected keys for this destination until you
+  lock the vault, remove the selection, or restart Chrome. Future connections
+  to that destination skip the picker and advertise those keys, and those keys
+  sign without a confirmation window. Protected keys still ask for their
+  password when they are not decrypted.
+- **Send timed: N minutes** stores the selected keys for this destination for
+  the configured **Timed destination selection duration**. While active, the
+  selected keys sign without a confirmation window. When the timer expires, the
+  next connection opens the picker again and signatures ask for confirmation
+  again.
+
+Session and timed selections require a verified destination; they are not
+available to unidentified clients. Every account on the server shares the host
+key and receives the selected keys. Protected keys are selected without asking
+for their password; the password is requested the first time the key is used
+for a signature, and after it is decrypted its signatures join the active
+destination selection.
+
+The last non-empty keys sent to a verified destination are remembered by host
+key fingerprint in `chrome.storage.local`, so the next picker for that
+destination opens with them pre-selected even after a session or timed
+selection expires, the vault locks, or the browser restarts. Keys deleted in
+the meantime are ignored. Remembering is only a starting selection: it never
+advertises keys or approves a signature without a send action. Unidentified
+clients have no destination, so their picker always starts with nothing
+selected.
 
 The destination picker shows keys as selectable rows without checkboxes. Click
 a key to select only it; Ctrl-click or Cmd-click toggles keys, Shift-click
@@ -231,43 +301,70 @@ Oldest first, and Key type. The chosen sort is saved in
 picker opens; the filter is not saved. Selections survive filtering and
 sorting, and the summary warns when selected keys are hidden by the filter.
 Space toggles the focused key, and pressing Enter on a key row or in
-**Filter keys** sends the selected keys. Arrow keys, Home/End, and typing a
+**Filter keys** sends the selected keys once. Arrow keys, Home/End, and typing a
 key's name move focus and select the focused key; Ctrl/Cmd-arrow moves focus
 without changing the selection, and Shift-arrow extends the selection. Opening
 the picker focuses and selects the first selected key, or the first key when
 none is selected, so Enter sends a key immediately. Press Ctrl+F or Cmd+F
-anywhere in the picker to focus
-**Filter keys** and select any existing query. In the key picker and signing
-confirmation, Enter runs the blue primary action and Esc denies or rejects.
-Secondary buttons throughout the interfaces underline their access-key
-character; use the browser's access-key gesture to activate them. The
-KeePassHelper fill buttons use **K**, shown in their tooltip. The picker's
-compact list is a modified fork of
+anywhere in the picker to focus **Filter keys** and select any existing query.
+In the key picker and signing confirmation, Enter runs the blue primary action
+and Esc denies or rejects. Secondary buttons throughout the interfaces
+underline their access-key character; use the browser's access-key gesture to
+activate them. The picker's compact list is a modified fork of
 [`list-view`](https://github.com/lunu-bounir/list-view) v0.2.1 under MPL-2.0;
 see `third_party/list-view/UPSTREAM.md` and `LICENSE`.
 
 The selection is cached per socket and is also enforced in the service worker
 when a signature is requested: the SSH agent protocol treats the identity list
-as advisory, so a client could ask to sign without listing first. A remembered
-mapping only supplies the preselected defaults; the keys chosen for that
-connection are what may sign. A sign request is refused (`not-selected`) when the
-key is not in the connection's selection, an unbound connection has not
-completed a picker selection for that socket while the policy is **Ask**, or the
-destination is forwarded and forwarding is disabled; unbound clients are refused
-with `unbound-denied` when the policy is **Offer no keys**, and **Offer all
-keys** allows any vault key subject to the normal signature confirmation.
-Quiet listings for remembered destinations seed the connection selection with
-the remembered keys.
-Locking the vault clears the per-connection selections as well as pending prompts.
-Selection happens before the normal per-signature confirmation, and session
-grants never bypass these destination checks. The confirmation window also shows
-the verified destination fingerprint and a forwarding notice when applicable.
+as advisory, so a client could ask to sign without listing first. A sign request
+is refused (`not-selected`) when the key is not in the connection's selection,
+an unbound connection has not completed a picker selection for that socket
+while the policy is **Ask**, or the destination is forwarded and forwarding is
+disabled; unbound clients are refused with `unbound-denied` when the policy is
+**Offer no keys**, and **Offer all keys** allows any vault key subject to the
+normal signature confirmation. Quiet listings for active destination selections
+seed the connection selection with the selected keys.
+Locking the vault clears the per-connection selections, destination selections,
+and pending prompts. A connection whose keys were chosen with **Send selected
+keys** is authorized for those keys for the lifetime of that connection. An
+active timed or session destination selection authorizes its keys for the
+destination while active. When such a key is usable (unprotected or already
+decrypted), the service worker signs immediately without opening the
+confirmation window. Other sign requests open the confirmation window, which
+shows the verified destination fingerprint and a forwarding notice when
+applicable.
+
+### Key decryption
+
+Password-protected keys are decrypted only in the signing confirmation window,
+per user request. Selection of a key never decrypts it, and a decrypted key is
+never selected automatically. The confirmation window offers:
+
+- **Decrypt once** — asks for the key password, signs this request, and
+  forgets the decrypted key immediately. The next signature asks again.
+- **For session** — asks for the key password, signs this request, and
+  keeps the decrypted key in worker memory until you lock the vault, choose
+  **Forget all** in the side panel, or Chrome/extension restarts.
+- **Timed: Nm** — the same for the configured **Timed key
+  decryption duration**, enforced with a monotonic deadline. This setting is
+  independent of the timed destination selection duration.
+
+A decrypted key skips the signing confirmation only when the connection was
+authorized from the picker or an active timed or session destination selection
+covers it; otherwise every signature opens the window, which then only offers
+**Allow once** (no password) and **Reject**.
+Unprotected keys have no decryption lifetime choice. The side panel
+lists currently decrypted keys with their remaining time; **Forget all** and the
+toolbar action's right-click menu **Forget passwords and decrypted keys** clear
+them without affecting key selections. Locking, deleting the key, the vault
+being replaced, and an agent disconnect also clear decrypted keys. Key passwords
+are never stored.
 
 Limits of this model:
 
 - The binding proves that the agent connection participated in a key exchange
   with that host key. It does not attest the host name or the software running
-  there; remembering by fingerprint means a rebuilt or rekeyed server asks again.
+  there; a selection is tied to the fingerprint, so a rebuilt or rekeyed server asks again.
 - A local process that connects to the agent socket without a binding is treated
   as unbound, just like `ssh-add`. The picker still asks before any keys are
   returned, but the agent cannot identify the process; set **Clients with no
@@ -345,11 +442,12 @@ Chromium extension ID (32 letters `a`–`p`) or a Firefox-style add-on ID such a
 `preferences` in `chrome.storage.local`; it is editable while the vault is
 locked and does not affect KeePassHelper automation entries.
 
-Agent and destination selection settings, including the timed approval
-duration and the list of remembered destinations and their **Rename** and
-**Forget** actions, live on this Settings page. They are plaintext local metadata, so the page can view and change them
-while private keys are locked. Only creating a vault is required first. The
-side panel is reserved for the Agent status, active grants, and keys. The
+Agent settings, including the independent **Timed destination selection
+duration** and **Timed key decryption duration**, and the active **Destination
+selections** with their **Remove** action live on this Settings page. They are
+plaintext local metadata, so the page can view and change them while private
+keys are locked. Only creating a vault is required first. The side panel is
+reserved for the Agent status, decrypted keys, and keys. The
 **Vault security** section lets you enable or disable the 15-minute
 auto-lock without unlocking the vault; it is off by default, so the vault stays
 unlocked until you lock it or close Chrome. The Settings page is opened in its
@@ -448,12 +546,16 @@ Then:
 5. Run `ssh-add -l` to confirm the key is listed; the picker opens because
    `ssh-add` has no verified destination, so select your key (unless **Clients
    with no destination** is set to **Offer no keys**). Then use `ssh` or `git`.
-   When `ssh` connects to a destination that isn't remembered yet, a destination
-   window lists your keys: choose which ones that host may see (and tick "Remember
-   this selection" to map it to the server's host key for next time). Each signature then opens a confirmation
-   window unless an active timed or session grant covers the key. Open the **Settings** page to
-   rename or forget remembered servers, change selection behavior, configure the
-   SSH agent socket path, or configure a KeePassHelper extension ID.
+   When `ssh` connects to a destination, a destination window lists your keys:
+   choose which ones that host may see and choose **Send selected keys**,
+   **Send for session**, or **Send timed**. **Send selected keys** authorizes
+   the chosen keys on that connection without further confirmation windows;
+   **Send for session** and **Send timed** keep allowing them across
+   connections until the grant ends (protected keys still ask for their
+   password when not decrypted). Open the
+   **Settings** page to remove active destination
+   selections, change selection and decryption behavior, configure the SSH agent
+   socket path, or configure a KeePassHelper extension ID.
 
 The socket exists only while Chrome is running with the extension's service
 worker connected to native-client. Closing Chrome, reloading the extension, or
@@ -489,24 +591,30 @@ does not touch the stored key record in Chrome. Remove the extension from
 
 - Only private key material is encrypted. The record's salt/KDF header and key
   check value are plaintext, and key names, public keys, fingerprints, timestamps,
-  remembered destination mappings, and agent settings are plaintext local
-  metadata. They provide no confidentiality or tamper protection. An application
-  or process able to write extension storage can change agent policy or
-  destination mappings; it still cannot decrypt private keys without the master
-  password. Each private key has a separate AES-256-GCM ciphertext with a unique
+  destination selections, and agent settings are local metadata. They provide
+  no confidentiality or tamper protection. An application or process able to
+  write extension storage can change agent policy; it still cannot decrypt
+  private keys without the master password. Each private key has a separate AES-256-GCM ciphertext with a unique
   IV and authenticated data bound to its key id, format, algorithm, and
   fingerprint, so ciphertexts cannot be moved between records undetected.
 - Key passwords are never stored. Password-protected imported and generated
   keys hold encrypted OpenSSH text (bcrypt KDF + AES-CTR) inside their
   master-key ciphertext, and the key password is requested only inside the
-  signing confirmation window. The decrypted signing key exists only as a
-  non-extractable WebCrypto `CryptoKey` for that single signature and is
-  discarded immediately afterward; there is no persistent unlocked/locked key
-  state in worker memory. Keys from older records that used Argon2id + AES-GCM
-  wrapped JWKs remain readable and usable.
-- Remembered destinations are stored as host key fingerprints in plaintext local
-  metadata. A host key blob is verified before its fingerprint is matched
-  against the mappings.
+  signing confirmation window. Decrypted signing keys are non-extractable
+  WebCrypto `CryptoKey`s. For one signature only they are discarded immediately
+  afterward; when you choose a timer or session lifetime they stay only in
+  worker memory until that lifetime ends or is revoked. Keys from older records
+  that used Argon2id + AES-GCM wrapped JWKs remain readable and usable.
+- Destination selections are keyed by verified host key fingerprints and live
+  only in worker memory; they are cleared by locking, expiry, removal, or a
+  worker restart. A host key blob is verified before its fingerprint is used.
+  Timed and session selections trade per-signature approval for time-boxed
+  authorization: while active, any connection that presented that verified host
+  key can use the selected keys without a confirmation prompt until the
+  selection ends. **Send selected keys** makes the same trade for the lifetime
+  of one connection. Use short durations and remove selections when done. Older
+  vaults' permanent host mappings remain readable for backup compatibility but
+  no longer grant keys.
 - After unlock, private JWKs exist only in service-worker memory. Signing keys are
   imported as non-extractable WebCrypto `CryptoKey`s. No key material is written
   to `storage.session`, IndexedDB, or logs. native-client receives only public
@@ -541,13 +649,19 @@ does not touch the stored key record in Chrome. Remove the extension from
 - Extension pages never load remote code. The CSP is
   `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'`; the WASM allowance is
   needed for the bundled Argon2id implementation. There are no content scripts,
-  no host permissions, and no `externally_connectable` entries.
-- The session-grant key is the key id. It lives only in service-worker memory and
-  is cleared on lock, revoke, key deletion, agent disconnect, or worker restart.
-  For a password-protected key, the decrypted signing key is cached only while
-  its session or timed grant is active and is cleared when that grant expires,
-  is revoked, its key is deleted, the vault locks, the agent disconnects, the
-  vault is replaced, or the worker restarts. It is never persisted.
+  no host permissions, and no `externally_connectable` entries. The extension
+  requests `contextMenus` for the toolbar action's **Forget all key selections**
+  and **Forget passwords and decrypted keys** menus; neither grants access to
+  page content.
+- The decrypted-key cache is keyed by key id and lives only in worker memory. It
+  is cleared on lock, **Forget all**, key deletion, agent disconnect, vault
+  replacement, or worker restart, and on its timer for timed decryption.
+  Destination selections also live only in worker memory, are cleared on lock,
+  expiry, removal, key deletion (when no selected key remains), **Forget all
+  key selections**, or worker restart, and are never persisted. Per-connection
+  picker authorizations are cleared on disconnect, lock, replacement, agent
+  disconnect, **Forget all key selections**, or a new prompt. Decrypted key
+  material is never persisted.
 
 **Out of scope:** same-user malware, debuggers, keyloggers, browser profile
 theft, or an attacker who knows the master password are not prevented. A
@@ -560,7 +674,7 @@ access to the socket path.
 The stock native-client host is shared with other whitelisted stock products and
 offers broad commands to them. This design does not rely on that host for
 isolation: private key material is encrypted, and the signature approval and
-key-scoped grant checks are enforced in the extension service worker. Any code the host
+key-selection and decryption checks are enforced in the extension service worker. Any code the host
 runs has the same OS-user access to the socket as any other local process.
 
 ## Development
@@ -616,21 +730,23 @@ Edit `icon.svg`, not the generated PNGs.
   request for a key the connection never advertised.
 - `tests/sw.test.ts`: loads the real service worker against a minimal in-memory
   Chrome API mock. It covers vault creation/unlock/lock, per-key private material
-  encryption with plaintext metadata, locked-mode settings and destination edits,
-  key generation, locked signing refusal, confirmation window lifecycle,
-  allow-once, reject, queued requests, window-close denial, disconnect
-  cancellation, session grants, grant revocation, and key deletion. It also
-  covers first-contact destination prompts, remembering and preselecting keys,
-  denying with no keys, sign-time `not-selected` enforcement, destination
-  verification failures opening the unbound picker, forwarding refusal,
-  remembered-destination quiet listing when prompts are off, the unbound
-  picker, `offer-all`, and `none` policies, policy-change sign enforcement, lock
-  clearing selections, password-protected key signing (missing and wrong
-  passwords, no persistent unlock state, allow-once without caching, session
-  and timed grants with in-memory key caching, and cleanup on revoke/expiry),
-  disconnect/close cancellation, labels, forgetting destinations, and
-  options-page-only encrypted backup export/restore (including failed-restore
-  isolation, full storage replacement, session locking, and state broadcasts).
+  encryption with plaintext metadata, locked-mode settings edits, key generation,
+  locked signing refusal, confirmation window lifecycle, allow-once, reject,
+  queued requests, window-close denial, disconnect cancellation, and key
+  deletion. It also covers destination prompts, send once, send timed and send
+  session selections, automatic signing under active destination selections and
+  send-once picker choices, confirmation returning after expiry or removal,
+  denying with no keys,
+  sign-time `not-selected` enforcement, destination verification failures
+  opening the unbound picker,
+  forwarding refusal, quiet listing for active selections, the unbound picker,
+  `offer-all`, and `none` policies, policy-change sign enforcement, lock
+  clearing selections, password-protected key signing (selection without
+  passwords, missing and wrong passwords, decrypt-once without caching,
+  independent session/timed decryption with in-memory key caching, forgetting
+  and expiry), disconnect/close cancellation, and options-page-only encrypted
+  backup export/restore (including failed-restore isolation, full storage
+  replacement, session locking, and state broadcasts).
 
 Layout:
 
@@ -673,24 +789,30 @@ keep-alive, window focus, storage):
      and is never stored, and the next signature asks again;
    - on first contact with a real SSH server, the destination picker lists the
      key with nothing selected; deny → authentication fails and no keys are
-     advertised; select the key and tick remember → the server is added under
-     **Destinations** and the confirmation window shows its host key
-     fingerprint;
+     advertised; choose **Send for session** or **Send timed** → the server
+     appears under **Settings → Destination selections**, the next connection
+     skips the picker, and signatures with the selected key complete without a
+     confirmation window (a protected key still asks for its password first);
+     after removing the selection or letting it expire, the confirmation window
+     and its host key fingerprint return;
    - unbound picker (for `ssh-add -l` or a failed verification) shows no host
-     fingerprint/type, hides remember, warns that the client is unidentified,
-     and offers no keys on deny/close/timeout; **Offer no keys** suppresses the
-     picker entirely and **Offer all keys without asking** lists every key
-     without a picker;
+     fingerprint/type, warns that the client is unidentified, and offers no
+     keys on deny/close/timeout; **Offer no keys** suppresses the picker
+     entirely and **Offer all keys without asking** lists every key without a
+     picker;
    - reject → authentication fails, prompt disappears;
-   - allow once → signature completes, no session grant appears;
-   - allow this key for this session → a second signature with the same key skips
-     the prompt (but destination key restrictions still apply);
-   - **Lock** or **Revoke all** → the prompt returns.
+   - allow once → signature completes and no decrypted key is retained;
+   - decrypt for session (**For session**) → a second signature with the same key still opens the
+     confirmation window unless this connection was authorized from the picker
+     or an active destination selection covers the key; the window no longer
+     asks for the password. **Lock** or **Forget all** makes the password prompt
+     return.
 4. Close the confirmation window while a request is pending → request is denied
    and no new prompt opens until another client asks. Close the destination picker
    → the client receives no keys. Connect to a second server → the picker starts
-   with no keys preselected; turn off **Ask before sending keys** and reconnect to
-   a remembered server → its keys are listed with no window.
+   with no keys selected; reconnect to a destination with an active timed or
+   session selection → its keys are listed with no window and sign without a
+   confirmation window.
 5. Close Chrome → the native host exits and removes the socket; reopen Chrome
    with the extension → socket returns and the vault starts locked.
 6. Kill Chrome with `SIGKILL` → on next start the native agent replaces the stale

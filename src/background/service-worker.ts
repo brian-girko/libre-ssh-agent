@@ -2,9 +2,9 @@
 //
 // All decrypted key material and all pending approvals live only in this
 // worker's memory. chrome.storage.local keeps one plaintext record with
-// individual encrypted private-key blobs, agent settings, and destination
-// mappings, plus KeePassHelper queries (metadata only; never passwords).
-// Settings and mappings stay readable while private keys are locked.
+// individual encrypted private-key blobs and agent settings, plus destination
+// selection timers and decryption lifetimes in worker memory only.
+// Settings stay readable while private keys are locked.
 
 import {
   AgentHostBinding,
@@ -17,8 +17,9 @@ import {
   ConfirmDecision,
   BackupExportResult,
   ConfirmView,
+  DecryptedKeyInfo,
+  DestinationSelectionView,
   ExtensionSignResponse,
-  HostMappingView,
   IdentityKey,
   isRecord,
   isTimedGrantMinutes,
@@ -33,15 +34,24 @@ import {
   OPTIONS_PAGE,
   SELECT_PAGE,
   SELECT_TIMEOUT_MS,
+  SelectionAction,
   SelectionCandidate,
   SelectionView,
-  SessionGrantInfo,
   SIDE_PANEL_PAGE,
   SIGN_TIMEOUT_MS,
   UiState,
   VaultState,
 } from '../shared/protocol';
 import { fromBase64, toBase64 } from '../shared/bytes';
+import { destinationDisplayLabel } from '../shared/destination';
+import {
+  DESTINATION_KEY_MEMORY_STORAGE_KEY,
+  defaultDestinationKeyMemory,
+  intersectRememberedKeyIds,
+  parseDestinationKeyMemory,
+  withRememberedDestinationKeys,
+  type DestinationKeyMemory,
+} from '../shared/key-picker';
 import {
   BackupError,
   decryptBackup,
@@ -89,11 +99,9 @@ import {
   changeVaultPassword,
   createVaultRecord,
   DEFAULT_AGENT_SETTINGS,
-  HostMapping,
   isLegacyVaultRecord,
   LegacyStoredKey,
   MAX_KEY_COUNT,
-  MAX_HOST_MAPPINGS,
   MIN_PASSWORD_LENGTH,
   PreviousVaultRecord,
   PrivateKeyFormat,
@@ -181,9 +189,7 @@ interface PendingSelection {
   hostLabel: string | null;
   candidates: StoredKey[];
   defaultSelectedIds: string[];
-  firstContact: boolean;
   warning: string | null;
-  rememberDefault: boolean;
   expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
   windowId: number | null;
@@ -208,19 +214,38 @@ const heldUnlockRequests = new Map<string, HeldUnlockRequest>();
 let unlockWindowId: number | null = null;
 let unlockWindowOpening: Promise<void> | null = null;
 
-const sessionGrants = new Map<string, SessionGrantInfo>();
-// Decrypted signing keys for password-protected key grants. Unlike the
-// unprotected keys loaded at unlock, these entries exist only while their grant
-// is active and are removed whenever that grant ends.
-const grantSigningKeys = new Map<string, SigningKey>();
+// Decrypted signing keys for password-protected keys the user chose to keep
+// decrypted for a timer or for the session. This cache is independent of
+// destination key selection. A decrypted key signs without a confirmation
+// window when the connection is picker-authorized or an active destination
+// selection covers it.
+const decryptedKeys = new Map<string, DecryptedKeyInfo>();
+const decryptedSigningKeys = new Map<string, SigningKey>();
 
-// Timed grants are enforced with a monotonic deadline, never by comparing the
-// wall clock. The wall-clock value in SessionGrantInfo is only for display.
-interface GrantDeadline {
+// Timed decryption is enforced with a monotonic deadline, never by comparing
+// the wall clock. The wall-clock value in DecryptedKeyInfo is only for display.
+interface DecryptionDeadline {
   deadline: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
-const grantDeadlines = new Map<string, GrantDeadline>();
+const decryptionDeadlines = new Map<string, DecryptionDeadline>();
+
+// Per-destination grants created by "Send timed" and "Send session". While
+// active they decide which keys a verified destination is offered, skip the
+// picker, and authorize signatures with those keys when the key is usable.
+// Remembering a destination for the connection only ("Send once") never
+// creates an entry here.
+interface DestinationSelection {
+  fingerprint: string;
+  keyType: string;
+  keyIds: string[];
+  mode: 'session' | 'timed';
+  startedAt: number;
+  expiresAt: number | null;
+  deadline: number | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+const destinationSelections = new Map<string, DestinationSelection>();
 
 interface PrivateKeyExportTicket {
   keyId: string;
@@ -243,15 +268,31 @@ function clearExportTickets(): void {
   exportTickets.clear();
 }
 
+interface ConnectionSelection {
+  keyIds: Set<string>;
+  // True when the user explicitly chose "Send selected keys" in the picker
+  // for this connection. That choice authorizes signatures with those keys
+  // for the lifetime of the connection.
+  pickerAuthorized: boolean;
+}
+
+function emptyConnectionSelection(): ConnectionSelection {
+  return { keyIds: new Set(), pickerAuthorized: false };
+}
+
+function clearConnectionSelection(connectionId: string): void {
+  selectionByConnection.set(connectionId, emptyConnectionSelection());
+}
+
 // Per-connection state for the keys the user chose to advertise. The native
 // agent also enforces this set at the socket, but the worker re-checks it when
 // a signature is requested so a client cannot skip the selection.
-const selectionByConnection = new Map<string, Set<string>>();
+const selectionByConnection = new Map<string, ConnectionSelection>();
 const pendingSelections = new Map<string, PendingSelection>();
 const selectionWindows = new Map<number, string>();
 
 // Incremented whenever the native agent goes away. An approval that was being
-// signed across that boundary must not deliver a signature or create a grant.
+// signed across that boundary must not deliver a signature.
 let agentEpoch = 0;
 
 let vaultChain: Promise<unknown> = Promise.resolve();
@@ -490,31 +531,17 @@ function normalizeSettings(value: unknown): AgentSettings {
       ? raw.allowForwarding
       : DEFAULT_AGENT_SETTINGS.allowForwarding,
     unboundPolicy,
-    timedGrantMinutes: isTimedGrantMinutes(raw.timedGrantMinutes)
-      ? raw.timedGrantMinutes
-      : DEFAULT_AGENT_SETTINGS.timedGrantMinutes,
+    selectionTimedMinutes: isTimedGrantMinutes(raw.selectionTimedMinutes)
+      ? raw.selectionTimedMinutes
+      : DEFAULT_AGENT_SETTINGS.selectionTimedMinutes,
+    decryptionTimedMinutes: isTimedGrantMinutes(raw.decryptionTimedMinutes)
+      ? raw.decryptionTimedMinutes
+      : DEFAULT_AGENT_SETTINGS.decryptionTimedMinutes,
   };
 }
 
 function sessionSettings(record: VaultRecordBase): AgentSettings {
   return normalizeSettings(record.settings);
-}
-
-function mappingFor(record: VaultRecordBase, host: VerifiedHost): HostMapping | undefined {
-  return (record.hostMappings ?? []).find((mapping) => mapping.fingerprint === host.fingerprint);
-}
-
-function hostMappingViews(record: VaultRecordBase): HostMappingView[] {
-  const names = new Map(record.keys.map((key) => [key.id, key.name]));
-  return (record.hostMappings ?? []).map((mapping) => ({
-    fingerprint: mapping.fingerprint,
-    keyType: mapping.keyType,
-    label: mapping.label ?? null,
-    keyIds: mapping.keyIds,
-    keyNames: mapping.keyIds
-      .map((id) => names.get(id))
-      .filter((name): name is string => !!name),
-  }));
 }
 
 function postIdentities(id: string, keys: IdentityKey[]): void {
@@ -538,83 +565,232 @@ function publicInfo(key: StoredKey): PublicKeyInfo {
   };
 }
 
-function armGrantTimer(keyId: string, entry: GrantDeadline): void {
+function armDecryptionTimer(keyId: string, entry: DecryptionDeadline): void {
   const remaining = entry.deadline - performance.now();
   entry.timer = setTimeout(() => {
-    if (grantDeadlines.get(keyId) !== entry) return;
+    if (decryptionDeadlines.get(keyId) !== entry) return;
     if (performance.now() < entry.deadline) {
-      // Timers may fire slightly early. Keep the grant until its actual
+      // Timers may fire slightly early. Keep the key decrypted until its actual
       // monotonic deadline instead of treating an early callback as expiry.
-      armGrantTimer(keyId, entry);
+      armDecryptionTimer(keyId, entry);
       return;
     }
-    deleteGrant(keyId, true);
+    deleteDecryptedKey(keyId, true);
   }, Math.max(1, Math.ceil(remaining)));
 }
 
-function deleteGrant(keyId: string, notify: boolean): boolean {
-  const entry = grantDeadlines.get(keyId);
+function deleteDecryptedKey(keyId: string, notify: boolean): boolean {
+  const entry = decryptionDeadlines.get(keyId);
   if (entry) {
     if (entry.timer !== null) clearTimeout(entry.timer);
-    grantDeadlines.delete(keyId);
+    decryptionDeadlines.delete(keyId);
   }
-  grantSigningKeys.delete(keyId);
-  const removed = sessionGrants.delete(keyId);
+  decryptedSigningKeys.delete(keyId);
+  const removed = decryptedKeys.delete(keyId);
   if (removed && notify) broadcast({ type: 'agent:state-changed' });
   return removed;
 }
 
-function clearAllGrants(): void {
-  for (const entry of grantDeadlines.values()) {
+function clearDecryptedKeys(): void {
+  for (const entry of decryptionDeadlines.values()) {
     if (entry.timer !== null) clearTimeout(entry.timer);
   }
-  grantDeadlines.clear();
-  grantSigningKeys.clear();
-  sessionGrants.clear();
+  decryptionDeadlines.clear();
+  decryptedSigningKeys.clear();
+  decryptedKeys.clear();
 }
 
-function expireDueGrants(): void {
+function expireDueDecryptions(): void {
   const now = performance.now();
-  for (const [keyId, entry] of grantDeadlines) {
-    if (now >= entry.deadline) deleteGrant(keyId, true);
+  for (const [keyId, entry] of decryptionDeadlines) {
+    if (now >= entry.deadline) deleteDecryptedKey(keyId, true);
   }
 }
 
-function grantIsActive(keyId: string): boolean {
-  const grant = sessionGrants.get(keyId);
-  if (!grant) return false;
-  if (grant.expiresAt === null) return true;
-  const entry = grantDeadlines.get(keyId);
-  if (!entry || performance.now() >= entry.deadline) {
-    deleteGrant(keyId, true);
-    return false;
+function getDecryptedSigningKey(keyId: string): SigningKey | undefined {
+  const info = decryptedKeys.get(keyId);
+  if (!info) return undefined;
+  if (info.expiresAt !== null) {
+    const entry = decryptionDeadlines.get(keyId);
+    if (!entry || performance.now() >= entry.deadline) {
+      deleteDecryptedKey(keyId, true);
+      return undefined;
+    }
   }
-  return true;
+  return decryptedSigningKeys.get(keyId);
 }
 
-function setGrant(keyId: string, keyName: string, durationMs?: number, cachedSigningKey?: SigningKey): void {
-  deleteGrant(keyId, false);
-  if (cachedSigningKey) grantSigningKeys.set(keyId, cachedSigningKey);
-  const grantedAt = Date.now();
-  sessionGrants.set(keyId, {
+function setDecryptedKey(
+  keyId: string,
+  keyName: string,
+  signingKey: SigningKey,
+  durationMs?: number,
+): void {
+  deleteDecryptedKey(keyId, false);
+  decryptedSigningKeys.set(keyId, signingKey);
+  const decryptedAt = Date.now();
+  decryptedKeys.set(keyId, {
     keyId,
     keyName,
-    grantedAt,
-    expiresAt: durationMs === undefined ? null : grantedAt + durationMs,
+    decryptedAt,
+    expiresAt: durationMs === undefined ? null : decryptedAt + durationMs,
   });
   if (durationMs !== undefined) {
-    const entry: GrantDeadline = {
+    const entry: DecryptionDeadline = {
       deadline: performance.now() + durationMs,
       timer: null,
     };
-    grantDeadlines.set(keyId, entry);
-    armGrantTimer(keyId, entry);
+    decryptionDeadlines.set(keyId, entry);
+    armDecryptionTimer(keyId, entry);
   }
 }
 
-function grantList(): SessionGrantInfo[] {
-  expireDueGrants();
-  return [...sessionGrants.values()].sort((a, b) => a.grantedAt - b.grantedAt);
+function decryptedKeyList(): DecryptedKeyInfo[] {
+  expireDueDecryptions();
+  return [...decryptedKeys.values()].sort((a, b) => a.decryptedAt - b.decryptedAt);
+}
+
+function clearDestinationSelections(): void {
+  for (const entry of destinationSelections.values()) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+  }
+  destinationSelections.clear();
+}
+
+function deleteDestinationSelection(fingerprint: string, notify: boolean): boolean {
+  const entry = destinationSelections.get(fingerprint);
+  if (!entry) return false;
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  destinationSelections.delete(fingerprint);
+  if (notify) broadcast({ type: 'agent:state-changed' });
+  return true;
+}
+
+function armDestinationSelectionTimer(fingerprint: string, entry: DestinationSelection): void {
+  if (entry.deadline === null) return;
+  const remaining = entry.deadline - performance.now();
+  entry.timer = setTimeout(() => {
+    if (destinationSelections.get(fingerprint) !== entry) return;
+    if (performance.now() < entry.deadline!) {
+      armDestinationSelectionTimer(fingerprint, entry);
+      return;
+    }
+    deleteDestinationSelection(fingerprint, true);
+  }, Math.max(1, Math.ceil(remaining)));
+}
+
+function setDestinationSelection(
+  fingerprint: string,
+  keyType: string,
+  keyIds: string[],
+  mode: 'session' | 'timed',
+  durationMs?: number,
+): void {
+  deleteDestinationSelection(fingerprint, false);
+  const startedAt = Date.now();
+  const timedMs = mode === 'timed' ? durationMs : undefined;
+  const entry: DestinationSelection = {
+    fingerprint,
+    keyType,
+    keyIds: keyIds.slice(),
+    mode,
+    startedAt,
+    expiresAt: timedMs === undefined ? null : startedAt + timedMs,
+    deadline: timedMs === undefined ? null : performance.now() + timedMs,
+    timer: null,
+  };
+  destinationSelections.set(fingerprint, entry);
+  if (entry.deadline !== null) armDestinationSelectionTimer(fingerprint, entry);
+}
+
+function activeDestinationSelection(fingerprint: string): DestinationSelection | null {
+  const entry = destinationSelections.get(fingerprint);
+  if (!entry) return null;
+  if (entry.deadline !== null && performance.now() >= entry.deadline) {
+    deleteDestinationSelection(fingerprint, true);
+    return null;
+  }
+  return entry;
+}
+
+// The remembered last-choice store is in chrome.storage.local so it survives
+// lock and restart. Writes are serialized so two destinations answered close
+// together cannot overwrite each other's entry.
+let destinationKeyMemoryChain: Promise<void> = Promise.resolve();
+
+async function readDestinationKeyMemory(): Promise<DestinationKeyMemory> {
+  try {
+    const data = await chrome.storage.local.get(DESTINATION_KEY_MEMORY_STORAGE_KEY);
+    return parseDestinationKeyMemory(data[DESTINATION_KEY_MEMORY_STORAGE_KEY]);
+  } catch (error) {
+    console.warn('[ssh-agent] could not load remembered destination keys:', error instanceof Error ? error.message : error);
+    return defaultDestinationKeyMemory();
+  }
+}
+
+async function loadDestinationKeyMemory(): Promise<DestinationKeyMemory> {
+  await destinationKeyMemoryChain;
+  return readDestinationKeyMemory();
+}
+
+function rememberDestinationKeys(fingerprint: string, keyIds: string[]): Promise<void> {
+  const write = destinationKeyMemoryChain.then(async () => {
+    const memory = await readDestinationKeyMemory();
+    const next = withRememberedDestinationKeys(memory, fingerprint, keyIds, Date.now());
+    try {
+      await chrome.storage.local.set({ [DESTINATION_KEY_MEMORY_STORAGE_KEY]: next });
+    } catch (error) {
+      console.warn('[ssh-agent] could not save remembered destination keys:', error instanceof Error ? error.message : error);
+    }
+  });
+  destinationKeyMemoryChain = write.then(
+    () => undefined,
+    () => undefined,
+  );
+  return write;
+}
+
+function clearDestinationKeyMemory(): Promise<void> {
+  const write = destinationKeyMemoryChain.then(async () => {
+    try {
+      await chrome.storage.local.remove(DESTINATION_KEY_MEMORY_STORAGE_KEY);
+    } catch (error) {
+      console.warn('[ssh-agent] could not clear remembered destination keys:', error instanceof Error ? error.message : error);
+    }
+  });
+  destinationKeyMemoryChain = write.then(
+    () => undefined,
+    () => undefined,
+  );
+  return write;
+}
+
+async function rememberedKeyIdsFor(fingerprint: string, candidates: StoredKey[]): Promise<string[]> {
+  const memory = await loadDestinationKeyMemory();
+  const remembered = memory.destinations[fingerprint]?.keyIds ?? [];
+  return intersectRememberedKeyIds(remembered, candidates.map((key) => key.id));
+}
+
+function destinationSelectionViews(record: VaultRecordBase | null): DestinationSelectionView[] {
+  const names = new Map((record?.keys ?? []).map((key) => [key.id, key.name]));
+  const now = performance.now();
+  for (const [fingerprint, entry] of [...destinationSelections]) {
+    if (entry.deadline !== null && now >= entry.deadline) deleteDestinationSelection(fingerprint, false);
+  }
+  return [...destinationSelections.values()]
+    .sort((a, b) => a.startedAt - b.startedAt)
+    .map((entry) => ({
+      fingerprint: entry.fingerprint,
+      keyType: entry.keyType,
+      label: null,
+      mode: entry.mode,
+      keyIds: entry.keyIds.slice(),
+      keyNames: entry.keyIds
+        .map((id) => names.get(id))
+        .filter((name): name is string => !!name),
+      startedAt: entry.startedAt,
+      expiresAt: entry.expiresAt,
+    }));
 }
 
 // --- auto-lock and session state ------------------------------------------
@@ -682,8 +858,8 @@ async function importBackup(password: string, fileText: string): Promise<null> {
     throw error;
   }
   return withVaultGate(() => withPreferencesGate(async () => {
-    // Cancel any active session, pending approvals, and temporary grants
-    // before replacing the data they refer to. Requests waiting for an unlock
+    // Cancel any active session, pending approvals, decrypted keys, and
+    // destination selections before replacing the data they refer to. Requests waiting for an unlock
     // belong to the old vault and must not resume against the imported one.
     failAllHeldUnlockRequests(true);
     doLock();
@@ -702,7 +878,8 @@ function doLock(): void {
   clearAutoLock();
   session = null;
   clearExportTickets();
-  clearAllGrants();
+  clearDecryptedKeys();
+  clearDestinationSelections();
   selectionByConnection.clear();
   denyAllPending('locked');
   denyAllSelections('locked');
@@ -888,11 +1065,12 @@ async function getUiState(): Promise<UiState> {
     },
     agent: getAgentStatus(),
     keys: record ? record.keys.map(publicInfo) : [],
-    sessionGrants: grantList(),
-    // Settings and destinations are plaintext metadata and remain available
-    // while the private-key session is locked.
+    decryptedKeys: decryptedKeyList(),
+    // Settings and destination selections are metadata and remain available
+    // while the private-key session is locked (selections live in worker
+    // memory, so locking clears them).
     settings: record ? sessionSettings(record) : { ...DEFAULT_AGENT_SETTINGS },
-    hostMappings: record ? hostMappingViews(record) : [],
+    destinationSelections: destinationSelectionViews(record),
     keepassHelper: keepassHelperSettings(preferences),
     autoLockEnabled: preferences.autoLockEnabled,
     sshAgentSocketPath: socketPath,
@@ -956,7 +1134,8 @@ async function unlockVault(password: string): Promise<null> {
     session = { masterKey, signingKeys };
     autoLockEnabled = (await loadPreferences()).autoLockEnabled;
     armAutoLock();
-    clearAllGrants();
+    clearDecryptedKeys();
+    clearDestinationSelections();
     broadcast({ type: 'agent:state-changed' });
     await resumeHeldUnlockRequests();
     return null;
@@ -1133,15 +1312,20 @@ async function deleteKey(id: string): Promise<null> {
     if (index < 0) fail('unknown-key', 'That key is no longer in the vault.');
     const keys = record.keys.slice();
     keys.splice(index, 1);
-    // Drop the key from remembered destinations, and forget destinations that
-    // no longer have any keys left.
-    const hostMappings = record.hostMappings
-      .map((mapping) => ({ ...mapping, keyIds: mapping.keyIds.filter((keyId) => keyId !== id) }))
-      .filter((mapping) => mapping.keyIds.length > 0);
-    await writeRecord({ ...record, keys, hostMappings });
+    await writeRecord({ ...record, keys });
     clearExportTickets();
     if (session) session.signingKeys.delete(id);
-    deleteGrant(id, false);
+    deleteDecryptedKey(id, false);
+    // Drop the key from active destination selections; forget a selection that
+    // no longer has any keys left.
+    for (const [destinationFingerprint, entry] of [...destinationSelections]) {
+      const remaining = entry.keyIds.filter((keyId) => keyId !== id);
+      if (remaining.length === 0) {
+        deleteDestinationSelection(destinationFingerprint, false);
+      } else if (remaining.length !== entry.keyIds.length) {
+        entry.keyIds = remaining;
+      }
+    }
     if (pendingQueue.some((item) => item.keyId === id)) {
       denyAllPending('key-removed');
     }
@@ -1168,8 +1352,8 @@ async function renameKey(id: string, name: string): Promise<null> {
     // does not decrypt or re-encrypt private material.
     await writeRecord({ ...record, keys });
     clearExportTickets();
-    const grant = sessionGrants.get(id);
-    if (grant) grant.keyName = keyName;
+    const decrypted = decryptedKeys.get(id);
+    if (decrypted) decrypted.keyName = keyName;
     for (const item of pendingQueue) {
       if (item.keyId === id) item.keyName = keyName;
     }
@@ -1264,10 +1448,26 @@ async function cancelPrivateKeyExport(token: string): Promise<null> {
   });
 }
 
-async function revokeSessionGrants(): Promise<null> {
-  clearAllGrants();
+async function revokeDecryptedKeys(): Promise<null> {
+  clearDecryptedKeys();
   broadcast({ type: 'agent:state-changed' });
   return null;
+}
+
+async function forgetKeySelections(): Promise<null> {
+  clearDestinationSelections();
+  selectionByConnection.clear();
+  await clearDestinationKeyMemory();
+  broadcast({ type: 'agent:state-changed' });
+  return null;
+}
+
+async function removeDestinationSelection(fingerprintValue: string): Promise<null> {
+  if (typeof fingerprintValue !== 'string' || fingerprintValue.length === 0) {
+    fail('invalid-destination', 'Invalid destination.');
+  }
+  if (deleteDestinationSelection(fingerprintValue, true)) return null;
+  fail('unknown-host', 'That destination is not currently selected.');
 }
 
 async function updateSettings(patch: Partial<AgentSettings>): Promise<null> {
@@ -1284,46 +1484,13 @@ async function updateSettings(patch: Partial<AgentSettings>): Promise<null> {
     if (patch.unboundPolicy === 'ask' || patch.unboundPolicy === 'offer-all' || patch.unboundPolicy === 'none') {
       next.unboundPolicy = patch.unboundPolicy;
     }
-    if (isTimedGrantMinutes(patch.timedGrantMinutes)) {
-      next.timedGrantMinutes = patch.timedGrantMinutes;
+    if (isTimedGrantMinutes(patch.selectionTimedMinutes)) {
+      next.selectionTimedMinutes = patch.selectionTimedMinutes;
+    }
+    if (isTimedGrantMinutes(patch.decryptionTimedMinutes)) {
+      next.decryptionTimedMinutes = patch.decryptionTimedMinutes;
     }
     await writeRecord({ ...record, settings: next });
-    touchVault();
-    broadcast({ type: 'agent:state-changed' });
-    return null;
-  });
-}
-
-async function updateHost(fingerprintValue: string, label: string): Promise<null> {
-  return withVaultGate(async () => {
-    const record = await loadRecordForUpdate();
-    const index = record.hostMappings.findIndex((mapping) => mapping.fingerprint === fingerprintValue);
-    if (index < 0) fail('unknown-host', 'That destination is not remembered.');
-    const trimmed = typeof label === 'string' ? label.trim() : '';
-    if (trimmed.length > 80) fail('invalid-label', 'Destination labels are limited to 80 characters.');
-    const hostMappings = record.hostMappings.slice();
-    const mapping = hostMappings[index];
-    hostMappings[index] = {
-      fingerprint: mapping.fingerprint,
-      keyType: mapping.keyType,
-      keyIds: mapping.keyIds,
-      ...(trimmed ? { label: trimmed } : {}),
-    };
-    await writeRecord({ ...record, hostMappings });
-    touchVault();
-    broadcast({ type: 'agent:state-changed' });
-    return null;
-  });
-}
-
-async function removeHost(fingerprintValue: string): Promise<null> {
-  return withVaultGate(async () => {
-    const record = await loadRecordForUpdate();
-    const hostMappings = record.hostMappings.filter((mapping) => mapping.fingerprint !== fingerprintValue);
-    if (hostMappings.length === record.hostMappings.length) {
-      fail('unknown-host', 'That destination is not remembered.');
-    }
-    await writeRecord({ ...record, hostMappings });
     touchVault();
     broadcast({ type: 'agent:state-changed' });
     return null;
@@ -1336,7 +1503,8 @@ function pendingView(
   request: PendingSign,
   queueLength: number,
   keepassHelperId: string | null,
-  timedGrantMinutes: ConfirmView['timedGrantMinutes'],
+  timedDecryptionMinutes: ConfirmView['timedDecryptionMinutes'],
+  keyPasswordCached: boolean,
 ): ConfirmView {
   return {
     requestId: request.id,
@@ -1350,8 +1518,9 @@ function pendingView(
     hostLabel: request.hostLabel,
     isForwarding: request.isForwarding,
     passphraseProtected: request.passphraseProtected,
+    keyPasswordCached,
     keepassHelperId,
-    timedGrantMinutes,
+    timedDecryptionMinutes,
   };
 }
 
@@ -1508,7 +1677,7 @@ async function holdLockedListRequest(
     return;
   }
   if (stored.kind !== 'record' && stored.kind !== 'legacy') {
-    selectionByConnection.set(connectionId, new Set());
+    clearConnectionSelection(connectionId);
     postIdentities(message.id, []);
     return;
   }
@@ -1615,9 +1784,7 @@ function expirePending(id: string): void {
   removePending(id, 'timeout', true);
 }
 
-type GrantChoice = 'none' | 'session' | { durationMs: number };
-
-async function approveSignWork(work: SignWork, grantChoice: GrantChoice, signingKey: SigningKey): Promise<void> {
+async function approveSignWork(work: SignWork, signingKey: SigningKey): Promise<void> {
   const current = session;
   if (!current) {
     transport.postToAgent({ type: 'sign-response', id: work.id, ok: false, reason: 'locked' });
@@ -1634,8 +1801,8 @@ async function approveSignWork(work: SignWork, grantChoice: GrantChoice, signing
     }
     if (agentEpoch !== epoch) {
       // The native agent exited and may have been replaced while the signature
-      // was being produced. The old request is gone; do not deliver to a new
-      // agent instance or create a grant from this stale approval.
+      // was being produced. The old request is gone; do not deliver it to a
+      // new agent instance.
       return;
     }
     const response: ExtensionSignResponse = {
@@ -1647,20 +1814,6 @@ async function approveSignWork(work: SignWork, grantChoice: GrantChoice, signing
     };
     if (!transport.postToAgent(response)) return;
     touchVault();
-    if (grantChoice !== 'none' && !grantIsActive(work.keyId)) {
-      // Native-client does not expose a trustworthy local process identity.
-      // A reusable grant therefore applies to this key for any local
-      // application, until lock/revoke/restart (session) or until its deadline
-      // (timed). For password-protected keys, retain the already-decrypted
-      // signing key only for as long as this grant exists.
-      const cachedKey = work.passphraseProtected ? signingKey : undefined;
-      if (grantChoice === 'session') {
-        setGrant(work.keyId, work.keyName, undefined, cachedKey);
-      } else {
-        setGrant(work.keyId, work.keyName, grantChoice.durationMs, cachedKey);
-      }
-      broadcast({ type: 'agent:state-changed' });
-    }
   } catch (error) {
     console.error('[ssh-agent] signing failed:', error instanceof Error ? error.message : error);
     transport.postToAgent({ type: 'sign-response', id: work.id, ok: false, reason: 'sign-failed' });
@@ -1676,33 +1829,35 @@ async function getConfirmState(): Promise<ConfirmView | null> {
     readStoredVaultState(),
   ]);
   const helper = keepassHelperSettings(preferences);
-  const timedGrantMinutes = stored.kind === 'record'
-    ? sessionSettings(stored.record).timedGrantMinutes
-    : DEFAULT_AGENT_SETTINGS.timedGrantMinutes;
+  const timedDecryptionMinutes = stored.kind === 'record'
+    ? sessionSettings(stored.record).decryptionTimedMinutes
+    : DEFAULT_AGENT_SETTINGS.decryptionTimedMinutes;
   return pendingView(
     request,
     pendingQueue.length,
     helper.effectiveId,
-    timedGrantMinutes,
+    timedDecryptionMinutes,
+    request.passphraseProtected
+      && getDecryptedSigningKey(request.keyId) !== undefined,
   );
 }
 
-async function unlockKeyForSign(
+async function unlockKeyWithPassword(
   current: UnlockedSession,
   record: VaultRecord,
-  work: SignWork,
+  keyId: string,
   keyPassword: string | undefined,
 ): Promise<SigningKey> {
-  const key = record.keys.find((item) => item.id === work.keyId);
+  const key = record.keys.find((item) => item.id === keyId);
   if (!key) fail('unknown-key', 'That key is no longer in the vault.');
   if (key.privateKeyFormat === 'jwk') {
     fail('invalid-request', 'That key does not require a password.');
   }
   if (typeof keyPassword !== 'string' || keyPassword.length === 0) {
-    fail('passphrase-required', 'Enter the key password.');
+    fail('passphrase-required', `Enter the key password for "${key.name}".`);
   }
   if (keyPassword.length > 1024) {
-    fail('wrong-passphrase', 'Wrong key password.');
+    fail('wrong-passphrase', `Wrong key password for "${key.name}".`);
   }
   const payload = await unsealPrivateKey(key.sealedPrivateKey, current.masterKey, record.kdf, key);
   let privateJwk: JsonWebKey;
@@ -1713,8 +1868,8 @@ async function unlockKeyForSign(
       imported = await parseOpenSshPrivateKey(payload.encryptedOpenSsh, keyPassword);
     } catch (error) {
       if (error instanceof OpenSshImportError) {
-        if (error.code === 'passphrase-required') fail('passphrase-required', 'Enter the key password.');
-        fail('wrong-passphrase', 'Wrong key password.');
+        if (error.code === 'passphrase-required') fail('passphrase-required', `Enter the key password for "${key.name}".`);
+        fail('wrong-passphrase', `Wrong key password for "${key.name}".`);
       }
       throw error;
     }
@@ -1749,7 +1904,7 @@ async function unlockKeyForSign(
   }
 }
 
-async function decide(requestId: string, decision: ConfirmDecision, keyPassword?: string, grantDurationMinutes?: unknown): Promise<null> {
+async function decide(requestId: string, decision: ConfirmDecision, keyPassword?: string, durationMinutes?: unknown): Promise<null> {
   if (activeRequestId !== requestId) {
     fail('inactive-request', 'This request is no longer waiting for approval.');
   }
@@ -1758,12 +1913,12 @@ async function decide(requestId: string, decision: ConfirmDecision, keyPassword?
   if (decision !== 'allow-once' && decision !== 'allow-session' && decision !== 'allow-timed' && decision !== 'reject') {
     fail('invalid-decision', 'Unknown approval choice.');
   }
-  let timedGrantMs: number | undefined;
+  let decryptionDurationMs: number | undefined;
   if (decision === 'allow-timed') {
-    if (!isTimedGrantMinutes(grantDurationMinutes)) {
-      fail('invalid-duration', 'Choose a valid approval duration.');
+    if (!isTimedGrantMinutes(durationMinutes)) {
+      fail('invalid-duration', 'Choose a valid decryption duration.');
     }
-    timedGrantMs = grantDurationMinutes * 60_000;
+    decryptionDurationMs = durationMinutes * 60_000;
   }
   const request = pendingQueue[index];
   if (decision === 'reject') {
@@ -1778,15 +1933,32 @@ async function decide(requestId: string, decision: ConfirmDecision, keyPassword?
   if (!current) fail('vault-locked', 'Unlock the vault first.');
   let signingKey: SigningKey | undefined;
   if (request.passphraseProtected) {
-    // Unwrap for this signature. The password itself is never stored; reusable
-    // approvals cache only the decrypted signing key until the grant ends.
-    // Wrong passwords leave the request pending for retry.
-    const record = await loadRecordForUpdate();
-    signingKey = await unlockKeyForSign(current, record, request, keyPassword);
-    if (session !== current || activeRequestId !== requestId || !pendingQueue.includes(request)) {
-      fail('inactive-request', 'This request is no longer waiting for approval.');
+    // Reuse a key the user already decrypted for a timer or session. Otherwise
+    // unwrap for this signature. The password itself is never stored; the
+    // decrypted signing key is retained only when the user asks to keep it
+    // decrypted for a timer or for the session. Wrong passwords leave the
+    // request pending for retry.
+    const cachedKey = getDecryptedSigningKey(request.keyId);
+    if (cachedKey) {
+      signingKey = cachedKey;
+    } else {
+      const record = await loadRecordForUpdate();
+      signingKey = await unlockKeyWithPassword(current, record, request.keyId, keyPassword);
+      if (session !== current || activeRequestId !== requestId || !pendingQueue.includes(request)) {
+        fail('inactive-request', 'This request is no longer waiting for approval.');
+      }
+      if (decision === 'allow-session') {
+        setDecryptedKey(request.keyId, request.keyName, signingKey, undefined);
+        broadcast({ type: 'agent:state-changed' });
+      } else if (decision === 'allow-timed') {
+        setDecryptedKey(request.keyId, request.keyName, signingKey, decryptionDurationMs);
+        broadcast({ type: 'agent:state-changed' });
+      }
     }
   } else {
+    if (decision !== 'allow-once') {
+      fail('invalid-decision', 'This key does not need a password.');
+    }
     signingKey = current.signingKeys.get(request.keyId);
     if (!signingKey) fail('unknown-key', 'That key is no longer in the vault.');
   }
@@ -1798,12 +1970,7 @@ async function decide(requestId: string, decision: ConfirmDecision, keyPassword?
   }
   pendingQueue.splice(currentIndex, 1);
   clearTimeout(request.timer);
-  const grantChoice: GrantChoice = decision === 'allow-session'
-    ? 'session'
-    : decision === 'allow-timed'
-      ? { durationMs: timedGrantMs as number }
-      : 'none';
-  await approveSignWork(request, grantChoice, signingKey);
+  await approveSignWork(request, signingKey);
   // Keep activeRequestId occupied while signing; if lock/window-close cleared
   // it, activateNext still does the right thing for whatever remains queued.
   activeRequestId = null;
@@ -1823,10 +1990,14 @@ function selectionCandidateView(key: StoredKey): SelectionCandidate {
     fingerprint: key.fingerprint,
     createdAt: key.createdAt,
     ...(key.rsaBits ? { rsaBits: key.rsaBits } : {}),
+    passphraseProtected: keyRequiresPassphrase(key),
   };
 }
 
-function selectionView(selection: PendingSelection): SelectionView {
+function selectionView(
+  selection: PendingSelection,
+  selectionTimedMinutes: SelectionView['selectionTimedMinutes'],
+): SelectionView {
   return {
     requestId: selection.id,
     hostLabel: selection.hostLabel,
@@ -1834,12 +2005,11 @@ function selectionView(selection: PendingSelection): SelectionView {
     hostKeyType: selection.host ? selection.host.keyType : null,
     isForwarding: selection.host ? selection.host.isForwarding : false,
     unbound: selection.host === null,
-    firstContact: selection.firstContact,
     warning: selection.warning,
     candidates: selection.candidates.map(selectionCandidateView),
     selectedIds: selection.defaultSelectedIds.slice(),
-    rememberDefault: selection.rememberDefault,
     expiresAt: selection.expiresAt,
+    selectionTimedMinutes,
   };
 }
 
@@ -1850,7 +2020,11 @@ function identitiesFor(keys: StoredKey[]): IdentityKey[] {
 // Completes a selection exactly once. An empty list is also the cancellation
 // answer: the native agent's pending list request resolves and the client sees
 // no identities.
-function settleSelection(selection: PendingSelection, keys: StoredKey[]): void {
+function settleSelection(
+  selection: PendingSelection,
+  keys: StoredKey[],
+  pickerAuthorized = false,
+): void {
   if (selection.settled) return;
   selection.settled = true;
   clearTimeout(selection.timer);
@@ -1861,7 +2035,10 @@ function settleSelection(selection: PendingSelection, keys: StoredKey[]): void {
     selectionWindows.delete(windowId);
     removeWindowExternally(windowId);
   }
-  selectionByConnection.set(selection.connectionId, new Set(keys.map((key) => key.id)));
+  selectionByConnection.set(selection.connectionId, {
+    keyIds: new Set(keys.map((key) => key.id)),
+    pickerAuthorized: pickerAuthorized && keys.length > 0,
+  });
   postIdentities(selection.id, identitiesFor(keys));
   broadcast({ type: 'select:close', requestId: selection.id });
 }
@@ -1907,35 +2084,32 @@ function beginSelection(
   connectionId: string,
   host: VerifiedHost | null,
   candidates: StoredKey[],
-  mapping: HostMapping | undefined,
   deadline: number,
+  rememberedKeyIds: readonly string[] = [],
 ): void {
   // A connection only gets one prompt; a stale one is denied first, and any
   // previous key selection is suspended until the new prompt is answered.
   for (const existing of [...pendingSelections.values()]) {
     if (existing.connectionId === connectionId) settleSelection(existing, []);
   }
-  selectionByConnection.set(connectionId, new Set());
+  clearConnectionSelection(connectionId);
 
   const selection: PendingSelection = {
     id,
     connectionId,
     host,
-    hostLabel: mapping?.label ?? null,
+    hostLabel: null,
     candidates,
-    // Remembered destinations preselect their remembered keys, but every
-    // unlocked key stays available so the selection can be adjusted. A new
-    // destination or an unidentified client starts with nothing selected.
-    defaultSelectedIds: mapping
-      ? candidates.filter((key) => mapping.keyIds.includes(key.id)).map((key) => key.id)
-      : [],
-    firstContact: !mapping,
+    // Every unlocked key stays available so different accounts on the same
+    // host key can choose different keys. A destination without an active
+    // timed/session selection starts with the keys last sent to it, when they
+    // are still available; unbound clients have no destination to remember.
+    defaultSelectedIds: rememberedKeyIds.slice(),
     warning: !host
       ? 'This SSH client did not identify a verified destination. Any local process running as you can connect to the agent socket this way. Choose only the keys this client should be allowed to use.'
       : host.isForwarding
         ? 'This is a forwarded agent connection. The server at the far end of the SSH chain chooses what to sign, so allow keys only if you trust it.'
         : null,
-    rememberDefault: false,
     expiresAt: deadline,
     timer: setTimeout(() => {
       const pending = pendingSelections.get(id);
@@ -1949,47 +2123,39 @@ function beginSelection(
   openSelectionWindow(selection);
 }
 
-async function rememberSelection(selection: PendingSelection, keys: StoredKey[]): Promise<void> {
-  const host = selection.host;
-  if (!host) return;
-  await withVaultGate(async () => {
-    if (!session) fail('vault-locked', 'Unlock the vault first.');
-    const record = await loadRecordForUpdate();
-    const hostMappings = record.hostMappings.slice();
-    const index = hostMappings.findIndex((mapping) => mapping.fingerprint === host.fingerprint);
-    if (index >= 0) {
-      hostMappings[index] = { ...hostMappings[index], keyIds: keys.map((key) => key.id) };
-    } else {
-      if (hostMappings.length >= MAX_HOST_MAPPINGS) {
-        fail('vault-full', `The vault can remember at most ${MAX_HOST_MAPPINGS} destinations.`);
-      }
-      const mapping: HostMapping = {
-        fingerprint: host.fingerprint,
-        keyType: host.keyType,
-        ...(selection.hostLabel ? { label: selection.hostLabel } : {}),
-        keyIds: keys.map((key) => key.id),
-      };
-      hostMappings.push(mapping);
-    }
-    await writeRecord({ ...record, hostMappings });
-    touchVault();
-    broadcast({ type: 'agent:state-changed' });
-  });
-}
-
 async function getSelectionState(requestId: string): Promise<SelectionView | null> {
   const selection = pendingSelections.get(requestId);
   if (!selection || selection.settled) return null;
-  return selectionView(selection);
+  const stored = await readStoredVaultState();
+  if (selection.settled) return null;
+  const selectionTimedMinutes = stored.kind === 'record'
+    ? sessionSettings(stored.record).selectionTimedMinutes
+    : DEFAULT_AGENT_SETTINGS.selectionTimedMinutes;
+  return selectionView(selection, selectionTimedMinutes);
 }
 
-async function decideSelection(requestId: string, keyIds: string[], remember: boolean): Promise<null> {
+async function decideSelection(
+  requestId: string,
+  keyIds: string[],
+  rawAction: unknown,
+  durationMinutes?: unknown,
+): Promise<null> {
   const selection = pendingSelections.get(requestId);
   if (!selection || selection.settled) {
     fail('inactive-request', 'This destination prompt is no longer open.');
   }
   if (!Array.isArray(keyIds)) {
     fail('invalid-selection', 'Invalid key selection.');
+  }
+  const action: SelectionAction = rawAction === 'send-once' || rawAction === 'send-session' || rawAction === 'send-timed'
+    ? rawAction
+    : fail('invalid-decision', 'Unknown destination action.');
+  let selectionDurationMs: number | undefined;
+  if (action === 'send-timed') {
+    if (!isTimedGrantMinutes(durationMinutes)) {
+      fail('invalid-duration', 'Choose a valid selection duration.');
+    }
+    selectionDurationMs = durationMinutes * 60_000;
   }
   const chosen: StoredKey[] = [];
   const seen = new Set<string>();
@@ -2007,10 +2173,32 @@ async function decideSelection(requestId: string, keyIds: string[], remember: bo
     settleSelection(selection, []);
     return null;
   }
-  if (remember === true && selection.host) {
-    await rememberSelection(selection, chosen);
+  if (action !== 'send-once' && !selection.host) {
+    fail('invalid-selection', 'An unidentified client cannot be given a timed or session selection.');
   }
-  settleSelection(selection, chosen);
+  if (session === null) fail('vault-locked', 'Unlock the vault first.');
+
+  if (action === 'send-session' || action === 'send-timed') {
+    const host = selection.host!;
+    setDestinationSelection(
+      host.fingerprint,
+      host.keyType,
+      chosen.map((key) => key.id),
+      action === 'send-session' ? 'session' : 'timed',
+      selectionDurationMs,
+    );
+    broadcast({ type: 'agent:state-changed' });
+  }
+  // "Send selected keys" authorizes signatures with these keys for the
+  // lifetime of this connection. Timed and session choices are authorized by
+  // their destination selection instead, so expiry or removal ends them.
+  settleSelection(selection, chosen, action === 'send-once');
+  // Remember the user's last non-empty choice for this verified destination
+  // so the next picker starts with those keys selected. This is only a
+  // default; it never advertises keys or approves a signature by itself.
+  if (selection.host) {
+    await rememberDestinationKeys(selection.host.fingerprint, chosen.map((key) => key.id));
+  }
   return null;
 }
 
@@ -2034,7 +2222,7 @@ async function handleListRequest(message: AgentListRequest, options: AgentReques
   const current = session;
   if (!current) {
     if (options.skipLockHold) {
-      selectionByConnection.set(connectionId, new Set());
+      clearConnectionSelection(connectionId);
       postIdentities(message.id, []);
       return;
     }
@@ -2042,20 +2230,20 @@ async function handleListRequest(message: AgentListRequest, options: AgentReques
     return;
   }
   if (Date.now() >= deadline) {
-    selectionByConnection.set(connectionId, new Set());
+    clearConnectionSelection(connectionId);
     postIdentities(message.id, []);
     return;
   }
 
   const host = await resolveHost(message.host);
   if (session !== current) {
-    selectionByConnection.set(connectionId, new Set());
+    clearConnectionSelection(connectionId);
     postIdentities(message.id, []);
     return;
   }
   const stored = await readStoredVaultState();
   if (stored.kind !== 'record') {
-    selectionByConnection.set(connectionId, new Set());
+    clearConnectionSelection(connectionId);
     postIdentities(message.id, []);
     return;
   }
@@ -2066,7 +2254,7 @@ async function handleListRequest(message: AgentListRequest, options: AgentReques
   // A forwarded connection reaches a server chosen by the far end of the
   // chain, not by this user. Refuse unless forwarding was explicitly allowed.
   if (host && host.isForwarding && !settings.allowForwarding) {
-    selectionByConnection.set(connectionId, new Set());
+    clearConnectionSelection(connectionId);
     postIdentities(message.id, []);
     return;
   }
@@ -2076,7 +2264,7 @@ async function handleListRequest(message: AgentListRequest, options: AgentReques
     // clients, or a failed host key signature check. The policy decides
     // whether to ask, offer every key, or offer none.
     if (settings.unboundPolicy === 'none' || available.length === 0) {
-      selectionByConnection.set(connectionId, new Set());
+      clearConnectionSelection(connectionId);
       postIdentities(message.id, []);
       return;
     }
@@ -2084,43 +2272,60 @@ async function handleListRequest(message: AgentListRequest, options: AgentReques
       // Every key is offered without a picker. Do not record a per-connection
       // selection, so switching the policy back to "ask" requires a fresh
       // user choice on this socket.
-      selectionByConnection.set(connectionId, new Set());
+      clearConnectionSelection(connectionId);
       postIdentities(message.id, identitiesFor(available));
       return;
     }
     if (Date.now() >= deadline) {
-      selectionByConnection.set(connectionId, new Set());
+      clearConnectionSelection(connectionId);
       postIdentities(message.id, []);
       return;
     }
-    beginSelection(message.id, connectionId, null, available.slice(), undefined, deadline);
+    beginSelection(message.id, connectionId, null, available.slice(), deadline);
     return;
   }
 
-  const mapping = mappingFor(record, host);
   const candidates = available.slice();
-
-  if (!settings.alwaysConfirmSelection && mapping) {
-    // Known destination and confirmation turned off: advertise only the keys
-    // the user remembered for it.
-    const remembered = candidates.filter((key) => mapping.keyIds.includes(key.id));
-    selectionByConnection.set(connectionId, new Set(remembered.map((key) => key.id)));
-    postIdentities(message.id, identitiesFor(remembered));
-    return;
+  const activeSelection = activeDestinationSelection(host.fingerprint);
+  if (activeSelection) {
+    // An active timed or session selection advertises its keys without opening
+    // the picker. Keys the user deleted are ignored; a selection left with no
+    // usable keys is forgotten and falls back to the picker.
+    const selectedKeys = candidates.filter((key) => activeSelection.keyIds.includes(key.id));
+    if (selectedKeys.length > 0) {
+      selectionByConnection.set(connectionId, {
+        keyIds: new Set(selectedKeys.map((key) => key.id)),
+        pickerAuthorized: false,
+      });
+      postIdentities(message.id, identitiesFor(selectedKeys));
+      return;
+    }
+    deleteDestinationSelection(host.fingerprint, true);
   }
 
   if (candidates.length === 0) {
-    selectionByConnection.set(connectionId, new Set());
+    clearConnectionSelection(connectionId);
     postIdentities(message.id, []);
     return;
   }
 
   if (Date.now() >= deadline) {
-    selectionByConnection.set(connectionId, new Set());
+    clearConnectionSelection(connectionId);
     postIdentities(message.id, []);
     return;
   }
-  beginSelection(message.id, connectionId, host, candidates, mapping, deadline);
+  const rememberedKeyIds = await rememberedKeyIdsFor(host.fingerprint, candidates);
+  if (session !== current) {
+    clearConnectionSelection(connectionId);
+    postIdentities(message.id, []);
+    return;
+  }
+  if (Date.now() >= deadline) {
+    clearConnectionSelection(connectionId);
+    postIdentities(message.id, []);
+    return;
+  }
+  beginSelection(message.id, connectionId, host, candidates, deadline, rememberedKeyIds);
 }
 
 async function handleSignRequest(message: AgentSignRequest, options: AgentRequestOptions = {}): Promise<void> {
@@ -2194,18 +2399,17 @@ async function handleSignRequest(message: AgentSignRequest, options: AgentReques
     return;
   }
 
-  const selected = CONNECTION_PATTERN.test(connectionId)
+  const connectionSelection = CONNECTION_PATTERN.test(connectionId)
     ? selectionByConnection.get(connectionId)
     : undefined;
+  const selected = connectionSelection?.keyIds;
 
-  let hostLabel: string | null = null;
+  const hostLabel: string | null = null;
   if (host) {
-    const mapping = mappingFor(record, host);
-    hostLabel = mapping?.label ?? null;
     if (!selected || !selected.has(key.id)) {
-      // The picker (or the quiet remembered-destination path) must have chosen
-      // this key for this connection. A sign request without a listing is
-      // refused just like a key the user did not select.
+      // The picker (or an active destination selection) must have chosen this
+      // key for this connection. A sign request without a listing is refused
+      // just like a key the user did not select.
       replyFailure('not-selected');
       return;
     }
@@ -2240,32 +2444,37 @@ async function handleSignRequest(message: AgentSignRequest, options: AgentReques
     passphraseProtected: keyRequiresPassphrase(key),
   };
 
-  if (grantIsActive(key.id)) {
-    // An active grant skips the prompt until its deadline (timed) or
-    // lock/revoke/restart (session). Unprotected keys use the session key;
-    // password-protected keys use the signing key cached for this grant.
-    const signingKey = work.passphraseProtected
-      ? grantSigningKeys.get(key.id)
-      : current.signingKeys.get(key.id);
-    if (signingKey) {
-      await approveSignWork(work, 'none', signingKey);
-      return;
-    }
-    if (work.passphraseProtected) {
-      // The grant has no usable cached key. Drop it and fall through to the
-      // normal password confirmation rather than refusing the request.
-      deleteGrant(key.id, true);
-    } else {
-      replyFailure('unknown-key');
-      return;
-    }
-  }
-
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
     replyFailure('timeout');
     return;
   }
+
+  // An explicit "Send selected keys" picker choice authorizes signatures with
+  // those keys for the lifetime of this connection. An active timed or session
+  // destination selection authorizes its keys across connections while it
+  // remains active. Sign immediately when the key is already usable
+  // (unprotected or decrypted); protected keys that still need a password go
+  // through the confirmation window below.
+  let authorized = connectionSelection?.pickerAuthorized === true && selected?.has(key.id) === true;
+  if (!authorized && host) {
+    const activeSelection = activeDestinationSelection(host.fingerprint);
+    authorized = Boolean(activeSelection && activeSelection.keyIds.includes(key.id));
+  }
+  if (authorized) {
+    const signingKey = keyRequiresPassphrase(key)
+      ? getDecryptedSigningKey(key.id)
+      : current.signingKeys.get(key.id);
+    if (signingKey) {
+      if (session !== current) {
+        replyFailure('locked');
+        return;
+      }
+      await approveSignWork(work, signingKey);
+      return;
+    }
+  }
+
   const timer = setTimeout(() => expirePending(message.id), remaining);
   const pending: PendingSign = {
     ...work,
@@ -2319,11 +2528,12 @@ async function handleAgentMessage(message: AgentToExtension): Promise<void> {
 
 function handleAgentDown(_reason: string): void {
   // The agent is gone, so there is nowhere to send signatures. Drop pending
-  // prompts and temporary grants; the vault itself stays unlocked.
+  // prompts and decrypted password-protected keys; the vault itself and
+  // destination selections stay in place until lock, expiry, or removal.
   agentEpoch++;
   pendingQueue.splice(0, pendingQueue.length).forEach((item) => clearTimeout(item.timer));
   activeRequestId = null;
-  clearAllGrants();
+  clearDecryptedKeys();
   failAllHeldUnlockRequests(false);
   selectionByConnection.clear();
   denyAllSelections('agent-down');
@@ -2358,14 +2568,12 @@ async function handleUiRpc(message: RpcRequest): Promise<unknown> {
       return confirmPrivateKeyExport(message.token);
     case 'key:cancel-export':
       return cancelPrivateKeyExport(message.token);
-    case 'ui:revoke-session-grants':
-      return revokeSessionGrants();
+    case 'ui:revoke-decrypted-keys':
+      return revokeDecryptedKeys();
+    case 'ui:remove-destination-selection':
+      return removeDestinationSelection(message.fingerprint);
     case 'ui:update-settings':
       return updateSettings(message.settings);
-    case 'ui:update-host':
-      return updateHost(message.fingerprint, message.label);
-    case 'ui:remove-host':
-      return removeHost(message.fingerprint);
     case 'ui:update-keepass-settings':
       return updateKeepassSettings(message.extensionId);
     case 'ui:update-auto-lock':
@@ -2391,7 +2599,7 @@ async function handleConfirmRpc(message: RpcRequest): Promise<unknown> {
     case 'confirm:get-state':
       return getConfirmState();
     case 'confirm:decide':
-      return decide(message.requestId, message.decision, message.keyPassword, message.grantDurationMinutes);
+      return decide(message.requestId, message.decision, message.keyPassword, message.durationMinutes);
     default:
       fail('unknown-request', 'Unknown confirmation request.');
   }
@@ -2402,7 +2610,12 @@ async function handleSelectRpc(message: RpcRequest): Promise<unknown> {
     case 'select:get-state':
       return getSelectionState(message.requestId);
     case 'select:decide':
-      return decideSelection(message.requestId, message.keyIds, message.remember);
+      return decideSelection(
+        message.requestId,
+        message.keyIds,
+        message.action,
+        message.durationMinutes,
+      );
     default:
       fail('unknown-request', 'Unknown destination request.');
   }
@@ -2505,6 +2718,17 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) void transport.start();
 });
 
+const CLEAR_DECRYPTED_KEYS_MENU_ID = 'clear-decrypted-keys';
+const FORGET_KEY_SELECTIONS_MENU_ID = 'forget-key-selections';
+
+chrome.contextMenus?.onClicked.addListener((info) => {
+  if (info.menuItemId === FORGET_KEY_SELECTIONS_MENU_ID) {
+    void forgetKeySelections();
+  } else if (info.menuItemId === CLEAR_DECRYPTED_KEYS_MENU_ID) {
+    void revokeDecryptedKeys();
+  }
+});
+
 chrome.runtime.onStartup.addListener(() => {
   void transport.start();
 });
@@ -2514,12 +2738,50 @@ chrome.runtime.onInstalled.addListener(() => {
   void transport.start();
 });
 
+let contextMenuConfigured = false;
+
+function configureContextMenu(): void {
+  if (!chrome.contextMenus || contextMenuConfigured) return;
+  contextMenuConfigured = true;
+  try {
+    chrome.contextMenus.removeAll(() => {
+      try {
+        void chrome.runtime.lastError;
+      } catch {
+        // Tests may not implement lastError.
+      }
+      try {
+        for (const item of [
+          { id: FORGET_KEY_SELECTIONS_MENU_ID, title: 'Forget all key selections' },
+          { id: CLEAR_DECRYPTED_KEYS_MENU_ID, title: 'Forget passwords and decrypted keys' },
+        ]) {
+          chrome.contextMenus.create({
+            ...item,
+            contexts: ['action'],
+          }, () => {
+            try {
+              void chrome.runtime.lastError;
+            } catch {
+              // Ignore a missing mock lastError.
+            }
+          });
+        }
+      } catch (error) {
+        console.warn('[ssh-agent] context menu could not be created:', error instanceof Error ? error.message : error);
+      }
+    });
+  } catch (error) {
+    console.warn('[ssh-agent] context menu could not be configured:', error instanceof Error ? error.message : error);
+  }
+}
+
 async function configureChrome(): Promise<void> {
   try {
     await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   } catch (error) {
     console.warn('[ssh-agent] side panel behavior could not be set:', error instanceof Error ? error.message : error);
   }
+  configureContextMenu();
 }
 
 async function initialize(): Promise<void> {

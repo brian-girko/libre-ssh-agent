@@ -5,12 +5,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   KEY_SORT_OPTIONS,
+  MAX_REMEMBERED_DESTINATIONS,
   arrangeCandidates,
   candidateTypeLabel,
+  defaultDestinationKeyMemory,
   defaultKeyPickerPreferences,
   filterCandidates,
+  intersectRememberedKeyIds,
+  parseDestinationKeyMemory,
   parseKeyPickerPreferences,
   sortCandidates,
+  withRememberedDestinationKeys,
 } from '../src/shared/key-picker';
 import type { SelectionCandidate } from '../src/shared/protocol';
 
@@ -21,6 +26,7 @@ function candidate(
     algorithm: 'ssh-ed25519',
     fingerprint: `SHA256:${overrides.id}`,
     createdAt: 100,
+    passphraseProtected: false,
     ...overrides,
   };
 }
@@ -161,4 +167,47 @@ test('arrange applies the filter before sorting', () => {
   assert.deepEqual(arrangeCandidates(candidates, 'nothing', 'newest'), []);
   // Inputs are not mutated.
   assert.equal(candidates[0].id, 'deploy');
+});
+
+test('destination key memory rejects invalid values and filters malformed entries', () => {
+  const empty = { version: 1, destinations: {} };
+  assert.deepEqual(defaultDestinationKeyMemory(), empty);
+  assert.deepEqual(parseDestinationKeyMemory(undefined), empty);
+  assert.deepEqual(parseDestinationKeyMemory(null), empty);
+  assert.deepEqual(parseDestinationKeyMemory([]), empty);
+  assert.deepEqual(parseDestinationKeyMemory({ version: 2, destinations: { 'SHA256:host': { keyIds: ['key-a'] } } }), empty);
+  assert.deepEqual(parseDestinationKeyMemory({ version: 1, destinations: [] }), empty);
+  const parsed = parseDestinationKeyMemory({
+    version: 1,
+    destinations: {
+      'SHA256:host': { keyIds: ['key-a', 'key-a', 'bad id', 7], updatedAt: 50 },
+      '': { keyIds: ['key-b'], updatedAt: 20 },
+      'SHA256:empty': { keyIds: [], updatedAt: 30 },
+      'SHA256:broken': 'nope',
+    },
+  });
+  assert.deepEqual(parsed.destinations, {
+    'SHA256:host': { keyIds: ['key-a'], updatedAt: 50 },
+  });
+});
+
+test('remembered destination keys update one destination and keep the newest entries', () => {
+  let memory = defaultDestinationKeyMemory();
+  memory = withRememberedDestinationKeys(memory, 'SHA256:a', ['k1', 'k2', 'k1'], 10);
+  memory = withRememberedDestinationKeys(memory, 'SHA256:b', ['k3'], 20);
+  assert.deepEqual(memory.destinations['SHA256:a'], { keyIds: ['k1', 'k2'], updatedAt: 10 });
+  assert.deepEqual(memory.destinations['SHA256:b'], { keyIds: ['k3'], updatedAt: 20 });
+  memory = withRememberedDestinationKeys(memory, 'SHA256:a', ['k2'], 30);
+  assert.deepEqual(memory.destinations['SHA256:a'], { keyIds: ['k2'], updatedAt: 30 });
+  for (let i = 0; i < MAX_REMEMBERED_DESTINATIONS + 5; i += 1) {
+    memory = withRememberedDestinationKeys(memory, `SHA256:dest-${i}`, [`key-${i}`], 100 + i);
+  }
+  assert.equal(Object.keys(memory.destinations).length, MAX_REMEMBERED_DESTINATIONS);
+  assert.equal(memory.destinations['SHA256:a'], undefined, 'older entries are dropped first');
+  assert.ok(memory.destinations[`SHA256:dest-${MAX_REMEMBERED_DESTINATIONS - 1}`]);
+});
+
+test('remembered keys are intersected with currently available candidates', () => {
+  assert.deepEqual(intersectRememberedKeyIds(['k1', 'gone', 'k2'], ['k3', 'k2', 'k1']), ['k2', 'k1']);
+  assert.deepEqual(intersectRememberedKeyIds([], ['k1']), []);
 });

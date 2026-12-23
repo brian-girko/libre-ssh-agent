@@ -147,10 +147,10 @@ npm run setup</code></pre>
 
       <section class="card" id="grants-card" aria-labelledby="grants-heading" hidden>
         <div class="section-head">
-          <h2 id="grants-heading">Active grants</h2>
-          <button type="button" class="btn btn-small" id="revoke-grants-button" accesskey="v"><span class="access-key-label">Re<span class="access-key">v</span>oke all</span></button>
+          <h2 id="grants-heading">Decrypted keys</h2>
+          <button type="button" class="btn btn-small" id="revoke-grants-button" accesskey="f"><span class="access-key-label"><span class="access-key">F</span>orget all</span></button>
         </div>
-        <p class="hint">These keys can sign without prompting for <strong>any local application</strong>. Timed grants expire automatically; session grants last until you lock, revoke, or restart Chrome. Locking, revoking, or restarting always ends a grant early. Native-client cannot tie a grant to a specific app, so grants are scoped to the key only.</p>
+        <p class="hint">These password-protected keys stay decrypted in worker memory for the timer or session you chose. Signatures still ask for approval unless this connection was authorized from the picker or an active destination selection covers the key, and forgetting a decrypted key only means its password is asked again next time. Destination key selection is separate and unaffected.</p>
         <ul class="grants-list" id="grants-list"></ul>
       </section>
 
@@ -253,7 +253,7 @@ npm run setup</code></pre>
   <dialog id="delete-dialog" aria-labelledby="delete-title">
     <form id="delete-form" class="dialog-body" novalidate>
       <h2 id="delete-title">Delete key?</h2>
-      <p>Delete <strong id="delete-key-name"></strong> from the vault? Any active grant for this key is revoked. This cannot be undone.</p>
+      <p>Delete <strong id="delete-key-name"></strong> from the vault? Its decrypted key and destination selections are removed. This cannot be undone.</p>
       <p class="form-error" id="delete-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="btn" id="delete-cancel" autofocus accesskey="c"><span class="access-key-label"><span class="access-key">C</span>ancel</span></button>

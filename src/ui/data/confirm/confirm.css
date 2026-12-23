@@ -168,18 +168,29 @@ body {
 }
 
 .confirm-actions {
-  display: grid;
-  grid-template-columns: auto auto auto minmax(0, 1fr);
+  display: flex;
   align-items: stretch;
   gap: 0.3rem;
+  min-width: 0;
 }
 
 .confirm-actions .btn {
+  flex: 0 1 auto;
   width: auto;
   min-width: 0;
   min-height: 42px;
   padding-inline: 0.45rem;
+  overflow: hidden;
   font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.confirm-actions .btn .access-key-label {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -201,7 +212,7 @@ body {
 
 #allow-once-button {
   order: 4;
-  justify-self: end;
+  margin-left: auto;
 }
 
 .confirm-actions .btn-primary {
@@ -215,6 +226,7 @@ body {
   }
 
   .confirm-actions {
+    display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -223,6 +235,7 @@ body {
   }
 
   #allow-once-button {
+    margin-left: 0;
     justify-self: stretch;
   }
 }

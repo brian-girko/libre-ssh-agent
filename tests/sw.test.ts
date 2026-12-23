@@ -13,6 +13,7 @@ import { APP_PREFERENCES_STORAGE_KEY, KEEPASS_HELPER_EXTENSION_IDS } from '../sr
 import { inspectOpenSshPrivateKey, parseOpenSshPrivateKey } from '../src/shared/openssh';
 import { AUTO_LOCK_MS, SELECT_TIMEOUT_MS, TIMED_GRANT_MINUTES } from '../src/shared/protocol';
 import { SSH_AGENT_SOCKET_PATH_STORAGE_KEY } from '../src/shared/agent-socket';
+import { DESTINATION_KEY_MEMORY_STORAGE_KEY } from '../src/shared/key-picker';
 
 const EXTENSION_ID = 'affjodpbclhhbmhcpdbnocaabjblbkml';
 const SOCKET_PATH = '/tmp/libre-ssh-agent-test/agent.sock';
@@ -130,6 +131,8 @@ const removedWindows: number[] = [];
 let nextWindowId = 100;
 const broadcasts: any[] = [];
 const alarms = new Map<string, any>();
+const notificationsCreated: Array<{ id: string; options: any }> = [];
+const createdContextMenus: any[] = [];
 let currentPort: MockPort | null = null;
 
 const onMessageEvent = new MockEvent();
@@ -137,6 +140,7 @@ const onStartupEvent = new MockEvent();
 const onInstalledEvent = new MockEvent();
 const onAlarmEvent = new MockEvent();
 const onWindowRemovedEvent = new MockEvent();
+const onContextMenuClickedEvent = new MockEvent();
 
 const chromeMock: any = {
   runtime: {
@@ -207,6 +211,24 @@ const chromeMock: any = {
   },
   sidePanel: {
     async setPanelBehavior(_behavior: any): Promise<void> {},
+  },
+  notifications: {
+    async create(id: string, options: any): Promise<string> {
+      notificationsCreated.push({ id, options });
+      return id;
+    },
+  },
+  contextMenus: {
+    removeAll(callback?: () => void): void {
+      createdContextMenus.length = 0;
+      callback?.();
+    },
+    create(properties: any, callback?: () => void): string {
+      createdContextMenus.push(properties);
+      callback?.();
+      return String(properties.id);
+    },
+    onClicked: onContextMenuClickedEvent,
   },
 };
 
@@ -342,7 +364,7 @@ function signConfirmWindows(): any[] {
   return createdWindows.filter((window) => window.url.endsWith('/data/confirm/confirm.html'));
 }
 
-test('service worker: per-key encryption, native-client agent approvals, session grants, and lock', { timeout: 60_000 }, async () => {
+test('service worker: per-key encryption, native-client agent approvals, destination selections, key decryption, and lock', { timeout: 60_000 }, async () => {
   (globalThis as any).chrome = chromeMock;
   await import('../src/background/service-worker');
 
@@ -351,6 +373,19 @@ test('service worker: per-key encryption, native-client agent approvals, session
     const response: any = await sendRpc({ type: 'ui:get-state' });
     return response?.ok && response.data.agent.status === 'online';
   }, 'native agent online');
+
+  assert.ok(
+    createdContextMenus.some((menu) => menu.id === 'clear-decrypted-keys'
+      && menu.title === 'Forget passwords and decrypted keys'
+      && Array.isArray(menu.contexts) && menu.contexts.includes('action')),
+    'the toolbar action context menu must register the decrypted-key item',
+  );
+  assert.ok(
+    createdContextMenus.some((menu) => menu.id === 'forget-key-selections'
+      && menu.title === 'Forget all key selections'
+      && Array.isArray(menu.contexts) && menu.contexts.includes('action')),
+    'the toolbar action context menu must register the key-selection item',
+  );
 
   const scriptMessage = currentPort!.sent.find((message) => message.cmd === 'script');
   assert.ok(scriptMessage, 'the worker must send native-client a script command');
@@ -548,21 +583,37 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(unboundView.hostFingerprint, null);
   assert.equal(unboundView.hostKeyType, null);
   assert.equal(unboundView.hostLabel, null);
-  assert.equal(unboundView.firstContact, true);
-  assert.equal(unboundView.rememberDefault, false);
   assert.deepEqual(unboundView.selectedIds, []);
+  assert.equal(unboundView.selectionTimedMinutes, 15);
   assert.equal(unboundView.candidates.length, 1);
   assert.equal(unboundView.candidates[0].id, key.id);
   assert.match(unboundView.warning, /local process/);
   await sleep(50);
   assert.ok(!publishedAgentData().some((m) => m.type === 'identities' && m.id === listId), 'unbound keys wait for user choice');
-  await rpcOk({ type: 'select:decide', requestId: listId, keyIds: [key.id], remember: true }, 'data/select/select.html');
+  await rpcOk({ type: 'select:decide', requestId: listId, keyIds: [key.id], action: 'send-once' }, 'data/select/select.html');
   const identities = await waitForAgentMessage((message) => message.type === 'identities' && message.id === listId, 'identities response');
   assert.deepEqual(identities.keys, [{ blob: keyBlobB64, comment: 'Test key' }]);
   await waitFor(() => removedWindows.includes(unboundWindow.id), 'unbound picker window closed');
-  // Remembering is meaningless without a destination and must not create one.
+  // Send once is connection-scoped and must not create a destination selection.
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.hostMappings.length, 0);
+  assert.equal(state.destinationSelections.length, 0);
+
+  // The explicit picker choice already approves signing on this connection, so
+  // an unprotected key signs without another confirmation window.
+  const unboundAutoSignId = 'ab'.repeat(16);
+  const unboundAutoData = Buffer.from('unbound picker authorizes this connection');
+  const windowsBeforeUnboundAuto = signConfirmWindows().length;
+  fireAgent('sign-request', {
+    id: unboundAutoSignId, connectionId: conn1, host: null, keyBlob: keyBlobB64,
+    data: unboundAutoData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const unboundAutoSigned = await waitForAgentMessage(
+    (message) => message.type === 'sign-response' && message.id === unboundAutoSignId,
+    'unbound picker auto signed response',
+  );
+  assert.equal(unboundAutoSigned.ok, true);
+  assert.equal(signConfirmWindows().length, windowsBeforeUnboundAuto, 'send once on an unbound connection skips the confirmation window');
+  verifyEd25519Signature(publicBlob, unboundAutoData, Buffer.from(unboundAutoSigned.signature, 'base64'));
 
   // Locked: empty identities and immediate sign failure, no prompt window.
   await rpcOk({ type: 'vault:lock' });
@@ -578,13 +629,16 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(state.vault.status, 'locked');
   assert.equal(state.settings.allowForwarding, true, 'settings update must work while locked');
   assert.equal(storage.vault.settings.allowForwarding, true);
-  assert.equal(state.settings.timedGrantMinutes, 15);
-  await rpcOk({ type: 'ui:update-settings', settings: { timedGrantMinutes: 240 } }, 'data/options/options.html');
+  assert.equal(state.settings.selectionTimedMinutes, 15);
+  assert.equal(state.settings.decryptionTimedMinutes, 15);
+  await rpcOk({ type: 'ui:update-settings', settings: { selectionTimedMinutes: 240, decryptionTimedMinutes: 60 } }, 'data/options/options.html');
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.settings.timedGrantMinutes, 240);
-  await rpcOk({ type: 'ui:update-settings', settings: { timedGrantMinutes: 10 } }, 'data/options/options.html');
+  assert.equal(state.settings.selectionTimedMinutes, 240);
+  assert.equal(state.settings.decryptionTimedMinutes, 60);
+  await rpcOk({ type: 'ui:update-settings', settings: { selectionTimedMinutes: 10, decryptionTimedMinutes: 10 } }, 'data/options/options.html');
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.settings.timedGrantMinutes, 240, 'invalid timed durations are ignored');
+  assert.equal(state.settings.selectionTimedMinutes, 240, 'invalid timed selection durations are ignored');
+  assert.equal(state.settings.decryptionTimedMinutes, 60, 'invalid timed decryption durations are ignored');
   await rpcOk({ type: 'ui:update-settings', settings: { allowForwarding: false } }, 'data/options/options.html');
   await rpcOk({ type: 'key:rename', id: key.id, name: 'Renamed locked' }, 'data/options/options.html');
   state = await rpcOk<any>({ type: 'ui:get-state' });
@@ -639,7 +693,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
   const lockedSign = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === lockedSignId, 'resumed locked sign refusal');
   assert.equal(lockedSign.ok, false);
   assert.equal(lockedSign.reason, 'not-selected');
-  await rpcOk({ type: 'select:decide', requestId: lockedListId, keyIds: [key.id], remember: false }, 'data/select/select.html');
+  await rpcOk({ type: 'select:decide', requestId: lockedListId, keyIds: [key.id], action: 'send-once' }, 'data/select/select.html');
   const lockedIdentities = await waitForAgentMessage((message) => message.type === 'identities' && message.id === lockedListId, 'resumed locked identities');
   assert.deepEqual(lockedIdentities.keys.map((item: any) => item.comment), ['Test key']);
   assert.equal(signConfirmWindows().length, 0);
@@ -662,17 +716,10 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(postLockSign.ok, false);
   assert.equal(postLockSign.reason, 'not-selected');
 
-  // Choose the unbound key again for this socket; the approval tests below
-  // use the same selected connection.
-  const postUnlockListId = 'd0'.repeat(16);
-  fireAgent('list-request', { id: postUnlockListId, connectionId: conn1, host: null });
-  const postUnlockWindow = await waitFor(
-    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${postUnlockListId}`)),
-    'post-unlock unbound picker',
-  );
-  await rpcOk({ type: 'select:decide', requestId: postUnlockListId, keyIds: [key.id], remember: false }, 'data/select/select.html');
-  await waitForAgentMessage((message) => message.type === 'identities' && message.id === postUnlockListId, 'post-unlock identities');
-  await waitFor(() => removedWindows.includes(postUnlockWindow.id), 'post-unlock picker closed');
+  // Without a picker choice, the "offer all" unbound policy advertises every
+  // key but still asks for signature confirmation. The approval tests below
+  // use this path.
+  await rpcOk({ type: 'ui:update-settings', settings: { unboundPolicy: 'offer-all' } }, 'data/options/options.html');
 
   // First sign request: prompt opens and blocks until a decision arrives.
   const signId1 = 'd'.repeat(32);
@@ -699,7 +746,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(view1.keyName, 'Test key');
   assert.equal('keepassQuery' in view1, false);
   assert.equal(view1.keepassHelperId, KEEPASS_HELPER_EXTENSION_IDS.edge);
-  assert.equal(view1.timedGrantMinutes, 240);
+  assert.equal(view1.timedDecryptionMinutes, 60);
   assert.equal(view1.fingerprint, key.fingerprint);
   assert.equal(view1.algorithm, 'ssh-ed25519');
   assert.equal(view1.queueLength, 1);
@@ -720,7 +767,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
   verifyEd25519Signature(publicBlob, data1, Buffer.from(response1.signature, 'base64'));
   await waitFor(() => removedWindows.includes(window1.id), 'first window closed');
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0);
+  assert.equal(state.decryptedKeys.length, 0);
   assert.equal(await rpcOk({ type: 'confirm:get-state' }, 'data/confirm/confirm.html'), null);
 
   // Queue two requests. Rejecting the first advances to the second in the same window.
@@ -786,35 +833,46 @@ test('service worker: per-key encryption, native-client agent approvals, session
   await waitFor(() => removedWindows.includes(window4.id), 'cancelled window closed');
   assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === signId5), 'cancelled request must not get a sign response');
 
-  // Session grant: prompt once, then the same key signs without a new window.
-  const beforeGrantWindows = signConfirmWindows().length;
+  // Unprotected keys have no reusable signing approval. Every signature opens
+  // a confirmation window, and the password-decryption choices do not apply.
+  const beforeRepeatWindows = signConfirmWindows().length;
   const signId6 = '3'.repeat(32);
   const data6 = Buffer.from('challenge six');
   fireAgent('sign-request', {
     id: signId6, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: data6.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
-  await waitFor(() => signConfirmWindows().length === beforeGrantWindows + 1, 'session grant prompt');
-  const view6 = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
-  assert.equal(view6.requestId, signId6);
-  await rpcOk({ type: 'confirm:decide', requestId: signId6, decision: 'allow-session' }, 'data/confirm/confirm.html');
-  const response6 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === signId6, 'session granted response');
+  await waitFor(() => signConfirmWindows().length === beforeRepeatWindows + 1, 'repeat signing prompt');
+  const view6 = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === signId6 ? view : null;
+  }, 'repeat signing prompt state');
+  assert.equal(view6.passphraseProtected, false);
+  assert.equal(view6.keyPasswordCached, false);
+  assert.equal(view6.timedDecryptionMinutes, 60);
+  const notProtectedSession = await rpcError(
+    { type: 'confirm:decide', requestId: signId6, decision: 'allow-session' },
+    'data/confirm/confirm.html',
+  );
+  assert.equal(notProtectedSession.code, 'invalid-decision', 'unprotected keys have no decryption lifetime to choose');
+  await rpcOk({ type: 'confirm:decide', requestId: signId6, decision: 'allow-once' }, 'data/confirm/confirm.html');
+  const response6 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === signId6, 'repeat signed response');
   assert.equal(response6.ok, true);
   verifyEd25519Signature(publicBlob, data6, Buffer.from(response6.signature, 'base64'));
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 1);
-  assert.equal(state.sessionGrants[0].keyId, key.id);
-  assert.equal(state.sessionGrants[0].keyName, 'Test key');
 
-  const windowsAfterGrant = signConfirmWindows().length;
   const signId7 = '4'.repeat(32);
-  const data7 = Buffer.from('challenge seven');
   fireAgent('sign-request', {
-    id: signId7, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: data7.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+    id: signId7, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('challenge seven').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
-  const response7 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === signId7, 'grant-covered response');
-  assert.equal(response7.ok, true);
-  verifyEd25519Signature(publicBlob, data7, Buffer.from(response7.signature, 'base64'));
-  assert.equal(signConfirmWindows().length, windowsAfterGrant, 'session grant must not open a window');
+  await waitFor(() => signConfirmWindows().length === beforeRepeatWindows + 2, 'second repeat signing prompt');
+  const view7 = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === signId7 ? view : null;
+  }, 'second repeat prompt state');
+  assert.equal(view7.passphraseProtected, false);
+  await rpcOk({ type: 'confirm:decide', requestId: signId7, decision: 'reject' }, 'data/confirm/confirm.html');
+  const response7 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === signId7, 'second repeat rejection');
+  assert.equal(response7.ok, false);
+  assert.equal(response7.reason, 'rejected');
 
   // Unsupported RSA flags and unknown keys fail without prompting.
   const windowsBeforeInvalid = signConfirmWindows().length;
@@ -834,109 +892,6 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(unknownKey.reason, 'unknown-key');
   assert.equal(signConfirmWindows().length, windowsBeforeInvalid);
 
-  // Revoking grants brings the prompt back.
-  await rpcOk({ type: 'ui:revoke-session-grants' });
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0);
-
-  // --- timed grants ---------------------------------------------------------
-  // Invalid durations must not sign, consume the prompt, or create a grant.
-  const timedWindowsBefore = signConfirmWindows().length;
-  const timedId1 = '7'.repeat(32);
-  const timedData1 = Buffer.from('timed challenge one');
-  fireAgent('sign-request', {
-    id: timedId1, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: timedData1.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
-  });
-  await waitFor(() => signConfirmWindows().length === timedWindowsBefore + 1, 'timed grant prompt');
-  for (const grantDurationMinutes of [undefined, 1, 10, 300, -15, 15.5, '15', null]) {
-    const invalid = await rpcError({
-      type: 'confirm:decide',
-      requestId: timedId1,
-      decision: 'allow-timed',
-      ...(grantDurationMinutes !== undefined ? { grantDurationMinutes } : {}),
-    }, 'data/confirm/confirm.html');
-    assert.equal(invalid.code, 'invalid-duration', `duration ${String(grantDurationMinutes)} must be rejected`);
-  }
-  assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === timedId1), 'invalid duration must not sign');
-  const timedStillPending = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
-  assert.equal(timedStillPending.requestId, timedId1, 'invalid duration must leave the prompt pending');
-
-  // A valid 15-minute approval signs now and starts its timer after signing.
-  await rpcOk({ type: 'confirm:decide', requestId: timedId1, decision: 'allow-timed', grantDurationMinutes: 15 }, 'data/confirm/confirm.html');
-  const timedResponse1 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === timedId1, 'timed grant response');
-  assert.equal(timedResponse1.ok, true);
-  verifyEd25519Signature(publicBlob, timedData1, Buffer.from(timedResponse1.signature, 'base64'));
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 1);
-  assert.equal(state.sessionGrants[0].keyId, key.id);
-  assert.equal(state.sessionGrants[0].expiresAt, state.sessionGrants[0].grantedAt + 15 * 60_000);
-  assert.equal(activeGrantTimers().length, 1);
-  assert.equal(activeGrantTimers()[0].delay, 15 * 60_000);
-
-  const windowsAfterTimedGrant = signConfirmWindows().length;
-  const timedId2 = '8'.repeat(32);
-  const timedData2 = Buffer.from('timed challenge two');
-  fireAgent('sign-request', {
-    id: timedId2, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: timedData2.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
-  });
-  const timedResponse2 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === timedId2, 'timed grant covered response');
-  assert.equal(timedResponse2.ok, true);
-  verifyEd25519Signature(publicBlob, timedData2, Buffer.from(timedResponse2.signature, 'base64'));
-  assert.equal(signConfirmWindows().length, windowsAfterTimedGrant, 'timed grant must not open a window before expiry');
-
-  // Expiry is enforced when a request arrives even if the timer has not run.
-  // Wall-clock time is unchanged, so only the monotonic deadline can expire it.
-  monotonicOffsetMs += 15 * 60_000;
-  const timedId3 = '9'.repeat(32);
-  fireAgent('sign-request', {
-    id: timedId3, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('after expiry').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
-  });
-  await waitFor(() => signConfirmWindows().length === windowsAfterTimedGrant + 1, 'prompt after timed grant expiry');
-  assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === timedId3), 'expired grant must not sign');
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0, 'expired grant must be removed');
-  assert.equal(activeGrantTimers().length, 0, 'expired grant timer must be cancelled');
-  await rpcOk({ type: 'confirm:decide', requestId: timedId3, decision: 'reject' }, 'data/confirm/confirm.html');
-
-  // A timer callback also removes the grant and rejects future automatic use.
-  const timedId4 = 'a'.repeat(32);
-  fireAgent('sign-request', {
-    id: timedId4, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('timer expiry grant').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
-  });
-  await waitFor(async () => (await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html'))?.requestId === timedId4, 'second timed prompt');
-  await rpcOk({ type: 'confirm:decide', requestId: timedId4, decision: 'allow-timed', grantDurationMinutes: 5 }, 'data/confirm/confirm.html');
-  const timedResponse4 = await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === timedId4, 'second timed grant response');
-  assert.equal(timedResponse4.ok, true);
-  assert.equal(activeGrantTimers().length, 1);
-  assert.equal(activeGrantTimers()[0].delay, 5 * 60_000);
-  monotonicOffsetMs += 5 * 60_000;
-  activeGrantTimers()[0].run();
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0, 'timer expiry must remove the grant');
-  assert.equal(activeGrantTimers().length, 0, 'fired timer must not remain active');
-
-  const windowsBeforeExpired = signConfirmWindows().length;
-  const timedId5 = 'b'.repeat(32);
-  fireAgent('sign-request', {
-    id: timedId5, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('after timer expiry').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
-  });
-  await waitFor(() => signConfirmWindows().length === windowsBeforeExpired + 1, 'prompt after timer expiry');
-  assert.ok(!publishedAgentData().some((message) => message.type === 'sign-response' && message.id === timedId5), 'timer-expired grant must not sign');
-  await rpcOk({ type: 'confirm:decide', requestId: timedId5, decision: 'reject' }, 'data/confirm/confirm.html');
-
-  // Revoking all grants also cancels a pending timed grant timer.
-  const timedId6 = 'c'.repeat(32);
-  fireAgent('sign-request', {
-    id: timedId6, connectionId: conn1, host: null, keyBlob: keyBlobB64, data: Buffer.from('revoked timed grant').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
-  });
-  await waitFor(async () => (await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html'))?.requestId === timedId6, 'third timed prompt');
-  await rpcOk({ type: 'confirm:decide', requestId: timedId6, decision: 'allow-timed', grantDurationMinutes: 5 }, 'data/confirm/confirm.html');
-  await waitForAgentMessage((message) => message.type === 'sign-response' && message.id === timedId6, 'third timed grant response');
-  assert.equal(activeGrantTimers().length, 1);
-  await rpcOk({ type: 'ui:revoke-session-grants' });
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0);
-  assert.equal(activeGrantTimers().length, 0, 'revoking must cancel timed grant timers');
   const windowsAfterTimedTests = signConfirmWindows().length;
 
   await rpcOk({ type: 'vault:lock' });
@@ -1031,14 +986,15 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(selectWindow1.type, 'popup');
   // Only the dedicated destination page may read or answer a selection.
   assert.equal(await sendRpc({ type: 'select:get-state', requestId: selectId1 }, 'data/sidepanel/sidepanel.html'), undefined);
-  assert.equal(await sendRpc({ type: 'select:decide', requestId: selectId1, keyIds: [key.id], remember: false }, 'data/sidepanel/sidepanel.html'), undefined);
+  assert.equal(await sendRpc({ type: 'select:decide', requestId: selectId1, keyIds: [key.id], action: 'send-once' }, 'data/sidepanel/sidepanel.html'), undefined);
   const selection1 = await rpcOk<any>({ type: 'select:get-state', requestId: selectId1 }, 'data/select/select.html');
-  assert.equal(selection1.firstContact, true);
   assert.equal(selection1.unbound, false);
   assert.equal(selection1.hostFingerprint, hostA.fingerprint);
   assert.equal(selection1.hostKeyType, 'ssh-ed25519');
   assert.equal(selection1.hostLabel, null);
-  assert.equal(selection1.rememberDefault, false);
+  assert.equal(selection1.selectionTimedMinutes, 240);
+  assert.equal(selection1.rememberDefault, undefined, 'there is no permanent remember option');
+  assert.equal(selection1.keepassHelperId, undefined, 'selection never asks for key passwords');
   assert.deepEqual(selection1.selectedIds, []);
   assert.equal(selection1.candidates.length, 1);
   assert.equal(selection1.candidates[0].id, key.id);
@@ -1054,32 +1010,34 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.ok(!publishedAgentData().some((m) => m.type === 'identities' && m.id === selectId1));
 
   const unknownChoice = await rpcError(
-    { type: 'select:decide', requestId: selectId1, keyIds: ['not-a-candidate'], remember: true },
+    { type: 'select:decide', requestId: selectId1, keyIds: ['not-a-candidate'], action: 'send-once' },
     'data/select/select.html',
   );
   assert.equal(unknownChoice.code, 'invalid-selection');
+  const badAction = await rpcError(
+    { type: 'select:decide', requestId: selectId1, keyIds: [key.id], action: 'allow-session' },
+    'data/select/select.html',
+  );
+  assert.equal(badAction.code, 'invalid-decision');
 
-  await rpcOk({ type: 'select:decide', requestId: selectId1, keyIds: [key.id], remember: true }, 'data/select/select.html');
+  await rpcOk({ type: 'select:decide', requestId: selectId1, keyIds: [key.id], action: 'send-once' }, 'data/select/select.html');
   const selectedIdentities = await waitForAgentMessage(
     (m) => m.type === 'identities' && m.id === selectId1,
     'selected identities',
   );
   assert.deepEqual(selectedIdentities.keys, [{ blob: keyBlobB64, comment: 'Test key' }]);
   await waitFor(() => removedWindows.includes(selectWindow1.id), 'first destination window closed');
+  assert.deepEqual(
+    storage[DESTINATION_KEY_MEMORY_STORAGE_KEY]?.destinations?.[hostA.fingerprint]?.keyIds,
+    [key.id],
+    'the last choice is stored per destination fingerprint',
+  );
 
+  // Send once is connection-scoped: no destination selection is stored and the
+  // next connection asks again, with the last choice already selected.
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.hostMappings.length, 1);
-  assert.equal(state.hostMappings[0].fingerprint, hostA.fingerprint);
-  assert.equal(state.hostMappings[0].keyType, 'ssh-ed25519');
-  assert.deepEqual(state.hostMappings[0].keyIds, [key.id]);
-  assert.deepEqual(state.hostMappings[0].keyNames, ['Test key']);
-  assert.equal(state.settings.alwaysConfirmSelection, true);
-  assert.equal(state.settings.allowForwarding, false);
-  assert.equal(state.settings.unboundPolicy, 'ask');
-  assert.equal(storage.vault.hostMappings.length, 1, 'host mappings are plaintext metadata');
-  assert.equal(storage.vault.hostMappings[0].fingerprint, hostA.fingerprint);
-
-  // A second connection to the same host preselects the remembered key.
+  assert.equal(state.destinationSelections.length, 0);
+  assert.equal(state.decryptedKeys.length, 0, 'selection never decrypts keys');
   const selectConn2 = 'aa11bb23';
   const selectId2 = 'a2'.repeat(16);
   fireAgent('list-request', { id: selectId2, connectionId: selectConn2, host: hostA.binding });
@@ -1088,22 +1046,13 @@ test('service worker: per-key encryption, native-client agent approvals, session
     'second destination window',
   );
   const selection2 = await rpcOk<any>({ type: 'select:get-state', requestId: selectId2 }, 'data/select/select.html');
-  assert.equal(selection2.firstContact, false);
-  assert.deepEqual(selection2.selectedIds, [key.id]);
-  assert.equal(selection2.rememberDefault, false);
-
-  // Denying sends no keys and answers the agent.
-  await rpcOk({ type: 'select:decide', requestId: selectId2, keyIds: [], remember: false }, 'data/select/select.html');
-  const deniedIdentities = await waitForAgentMessage(
-    (m) => m.type === 'identities' && m.id === selectId2,
-    'denied identities',
-  );
-  assert.deepEqual(deniedIdentities.keys, []);
+  assert.deepEqual(selection2.selectedIds, [key.id], 'the last keys sent to a destination are selected again');
+  await rpcOk({ type: 'select:decide', requestId: selectId2, keyIds: [key.id], action: 'send-once' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === selectId2, 'second destination identities');
   await waitFor(() => removedWindows.includes(selectWindow2.id), 'second destination window closed');
 
-  // A remembered destination still offers every unlocked key. Remembered keys
-  // are preselected, but the user can pick a different key for one connection
-  // without changing the stored mapping.
+  // The per-connection selection is enforced: the unselected key is refused,
+  // while the chosen key proceeds to normal signature approval.
   await rpcOk({ type: 'key:generate', name: 'Second key', keyType: 'ed25519' });
   state = await rpcOk<any>({ type: 'ui:get-state' });
   assert.equal(state.keys.length, 2);
@@ -1112,113 +1061,280 @@ test('service worker: per-key encryption, native-client agent approvals, session
   const secondPublicBlob = Buffer.from(secondKey.publicKeyLine.trim().split(/\s+/)[1], 'base64');
   const secondKeyBlobB64 = secondPublicBlob.toString('base64');
 
+  const perConnHost = makeHostBinding();
   const selectConn3 = 'aa11bb40';
   const selectId3 = 'ac'.repeat(16);
-  fireAgent('list-request', { id: selectId3, connectionId: selectConn3, host: hostA.binding });
-  await waitFor(
+  fireAgent('list-request', { id: selectId3, connectionId: selectConn3, host: perConnHost.binding });
+  const perConnWindow = await waitFor(
     () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${selectId3}`)),
-    'multi-key remembered destination window',
+    'per-connection destination window',
   );
   const selection3 = await rpcOk<any>({ type: 'select:get-state', requestId: selectId3 }, 'data/select/select.html');
-  assert.equal(selection3.firstContact, false);
   assert.equal(selection3.candidates.length, 2);
-  assert.ok(selection3.candidates.some((candidate: any) => candidate.id === key.id), 'remembered key stays listed');
-  assert.ok(selection3.candidates.some((candidate: any) => candidate.id === secondKey.id), 'other unlocked keys stay listed');
-  assert.deepEqual(selection3.selectedIds, [key.id], 'only the remembered key is preselected');
-  await rpcOk({ type: 'select:decide', requestId: selectId3, keyIds: [secondKey.id], remember: false }, 'data/select/select.html');
+  assert.deepEqual(selection3.selectedIds, [], 'a destination never used before starts with nothing selected');
+  await rpcOk({ type: 'select:decide', requestId: selectId3, keyIds: [secondKey.id], action: 'send-once' }, 'data/select/select.html');
   const secondIdentities = await waitForAgentMessage(
     (m) => m.type === 'identities' && m.id === selectId3,
     'second key identities',
   );
   assert.deepEqual(secondIdentities.keys, [{ blob: secondKeyBlobB64, comment: 'Second key' }]);
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.deepEqual(state.hostMappings[0].keyIds, [key.id], 'per-connection choice must not change the mapping');
+  await waitFor(() => removedWindows.includes(perConnWindow.id), 'per-connection picker closed');
 
-  // The per-connection selection is enforced for remembered destinations too:
-  // the remembered key was not chosen on this connection and is refused, while
-  // the key chosen for this connection proceeds to normal signature approval.
-  const unselectedMappedSignId = 'ad'.repeat(16);
+  const unselectedSignId = 'ad'.repeat(16);
   fireAgent('sign-request', {
-    id: unselectedMappedSignId,
-    connectionId: selectConn3,
-    host: hostA.binding,
-    keyBlob: keyBlobB64,
-    data: Buffer.from('remembered but deselected').toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: unselectedSignId, connectionId: selectConn3, host: perConnHost.binding, keyBlob: keyBlobB64,
+    data: Buffer.from('not selected for this connection').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
-  const deselectedMapped = await waitForAgentMessage(
-    (m) => m.type === 'sign-response' && m.id === unselectedMappedSignId,
-    'deselected remembered key refusal',
+  const deselected = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === unselectedSignId,
+    'deselected key refusal',
   );
-  assert.equal(deselectedMapped.ok, false);
-  assert.equal(deselectedMapped.reason, 'not-selected');
+  assert.equal(deselected.ok, false);
+  assert.equal(deselected.reason, 'not-selected');
 
   const secondSignId = 'ae'.repeat(16);
   const secondData = Buffer.from('second key connection challenge');
+  const windowsBeforeSecondSign = signConfirmWindows().length;
   fireAgent('sign-request', {
-    id: secondSignId,
-    connectionId: selectConn3,
-    host: hostA.binding,
-    keyBlob: secondKeyBlobB64,
-    data: secondData.toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: secondSignId, connectionId: selectConn3, host: perConnHost.binding, keyBlob: secondKeyBlobB64,
+    data: secondData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
-  const secondSignView = await waitFor(async () => {
-    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
-    return view && view.requestId === secondSignId ? view : null;
-  }, 'second key signature approval');
-  assert.equal(secondSignView.hostFingerprint, hostA.fingerprint);
-  await rpcOk({ type: 'confirm:decide', requestId: secondSignId, decision: 'allow-once' }, 'data/confirm/confirm.html');
   const secondSigned = await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === secondSignId,
     'second key signed response',
   );
   assert.equal(secondSigned.ok, true);
+  assert.equal(signConfirmWindows().length, windowsBeforeSecondSign, 'send once authorizes signing for this connection');
   verifyEd25519Signature(secondPublicBlob, secondData, Buffer.from(secondSigned.signature, 'base64'));
 
-  // A fresh connection again preselects only the remembered key.
-  const selectId4 = 'af'.repeat(16);
-  fireAgent('list-request', { id: selectId4, connectionId: 'aa11bb41', host: hostA.binding });
-  await waitFor(
-    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${selectId4}`)),
-    'third remembered destination window',
+  // Closing the connection ends the picker authorization.
+  fireAgent('connection-closed', { connectionId: selectConn3 });
+  const closedConnSignId = 'a9'.repeat(16);
+  fireAgent('sign-request', {
+    id: closedConnSignId, connectionId: selectConn3, host: perConnHost.binding, keyBlob: secondKeyBlobB64,
+    data: Buffer.from('closed connection').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const closedConnSign = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === closedConnSignId,
+    'closed connection refusal',
   );
-  const selection4 = await rpcOk<any>({ type: 'select:get-state', requestId: selectId4 }, 'data/select/select.html');
-  assert.equal(selection4.candidates.length, 2);
-  assert.deepEqual(selection4.selectedIds, [key.id]);
-  await rpcOk({ type: 'select:decide', requestId: selectId4, keyIds: [], remember: false }, 'data/select/select.html');
-  await waitForAgentMessage(
-    (m) => m.type === 'identities' && m.id === selectId4,
-    'third remembered destination denial',
-  );
+  assert.equal(closedConnSign.ok, false);
+  assert.equal(closedConnSign.reason, 'not-selected');
+
   await rpcOk({ type: 'key:delete', id: secondKey.id });
 
-  // Signing with an unselected key for a new destination is refused without
-  // opening an approval prompt.
-  const hostB = makeHostBinding();
-  const windowsBeforeEnforced = createdWindows.length;
-  const unselectedSignId = 'a3'.repeat(16);
-  fireAgent('sign-request', {
-    id: unselectedSignId,
-    connectionId: 'aa11bb24',
-    host: hostB.binding,
-    keyBlob: keyBlobB64,
-    data: Buffer.from('not chosen').toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
-  });
-  const unselected = await waitForAgentMessage(
-    (m) => m.type === 'sign-response' && m.id === unselectedSignId,
-    'not-selected refusal',
+  // The remembered key was deleted, so the next picker for that destination
+  // opens with nothing selected instead of referring to a missing key.
+  const deletedConn = 'aa11bb41';
+  const deletedListId = 'af'.repeat(16);
+  fireAgent('list-request', { id: deletedListId, connectionId: deletedConn, host: perConnHost.binding });
+  const deletedWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${deletedListId}`)),
+    'picker after remembered key deletion',
   );
-  assert.equal(unselected.ok, false);
-  assert.equal(unselected.reason, 'not-selected');
-  assert.equal(createdWindows.length, windowsBeforeEnforced);
+  const deletedView = await rpcOk<any>({ type: 'select:get-state', requestId: deletedListId }, 'data/select/select.html');
+  assert.deepEqual(deletedView.selectedIds, [], 'a remembered key that was deleted is not selected');
+  await rpcOk({ type: 'select:decide', requestId: deletedListId, keyIds: [], action: 'send-once' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === deletedListId, 'denied after remembered key deletion');
+  await waitFor(() => removedWindows.includes(deletedWindow.id), 'picker after remembered key deletion closed');
 
-  // A valid selection on a new destination still requires normal approval for
-  // signing, and the approval view shows the verified destination.
+  // Session destination selection: keys are stored per destination and future
+  // connections skip the picker, but every signature is still confirmed.
+  const sessionHost = makeHostBinding();
+  const sessionConn1 = 'dd11aa21';
+  const sessionListId1 = '81'.repeat(16);
+  fireAgent('list-request', { id: sessionListId1, connectionId: sessionConn1, host: sessionHost.binding });
+  const sessionWindow1 = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${sessionListId1}`)),
+    'session selection picker',
+  );
+  await rpcOk({ type: 'select:decide', requestId: sessionListId1, keyIds: [key.id], action: 'send-session' }, 'data/select/select.html');
+  const sessionIdentities1 = await waitForAgentMessage(
+    (m) => m.type === 'identities' && m.id === sessionListId1,
+    'session selection identities',
+  );
+  assert.deepEqual(sessionIdentities1.keys, [{ blob: keyBlobB64, comment: 'Test key' }]);
+  await waitFor(() => removedWindows.includes(sessionWindow1.id), 'session selection picker closed');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 1);
+  assert.equal(state.destinationSelections[0].fingerprint, sessionHost.fingerprint);
+  assert.equal(state.destinationSelections[0].mode, 'session');
+  assert.equal(state.destinationSelections[0].expiresAt, null);
+  assert.deepEqual(state.destinationSelections[0].keyIds, [key.id]);
+  assert.deepEqual(state.destinationSelections[0].keyNames, ['Test key']);
+  assert.equal(state.decryptedKeys.length, 0, 'a session selection must not create decryption grants');
+
+  const sessionConn2 = 'dd11aa22';
+  const sessionListId2 = '82'.repeat(16);
+  const windowsBeforeSessionQuiet = createdWindows.length;
+  fireAgent('list-request', { id: sessionListId2, connectionId: sessionConn2, host: sessionHost.binding });
+  const sessionIdentities2 = await waitForAgentMessage(
+    (m) => m.type === 'identities' && m.id === sessionListId2,
+    'session selection quiet identities',
+  );
+  assert.deepEqual(sessionIdentities2.keys, [{ blob: keyBlobB64, comment: 'Test key' }]);
+  assert.equal(createdWindows.length, windowsBeforeSessionQuiet, 'session selection skips the picker');
+
+  const sessionSignId = '83'.repeat(16);
+  const sessionSignData = Buffer.from('session selection authorizes signatures');
+  const windowsBeforeSessionSign = signConfirmWindows().length;
+  fireAgent('sign-request', {
+    id: sessionSignId, connectionId: sessionConn2, host: sessionHost.binding, keyBlob: keyBlobB64,
+    data: sessionSignData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const sessionSigned = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === sessionSignId,
+    'session selection signed response',
+  );
+  assert.equal(sessionSigned.ok, true);
+  assert.equal(signConfirmWindows().length, windowsBeforeSessionSign, 'active session selection signs without a confirmation window');
+  assert.equal(await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html'), null);
+  verifyEd25519Signature(publicBlob, sessionSignData, Buffer.from(sessionSigned.signature, 'base64'));
+
+  // Removing the selection from Settings brings the picker back.
+  await rpcOk({ type: 'ui:remove-destination-selection', fingerprint: sessionHost.fingerprint }, 'data/options/options.html');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 0);
+
+  // Once the destination selection is gone, the same key asks for approval again.
+  const removedSignId = 'e7'.repeat(16);
+  fireAgent('sign-request', {
+    id: removedSignId, connectionId: sessionConn2, host: sessionHost.binding, keyBlob: keyBlobB64,
+    data: Buffer.from('session selection removed still confirms').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const removedSignView = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === removedSignId ? view : null;
+  }, 'confirmation after destination selection removal');
+  assert.equal(removedSignView.hostFingerprint, sessionHost.fingerprint);
+  await rpcOk({ type: 'confirm:decide', requestId: removedSignId, decision: 'reject' }, 'data/confirm/confirm.html');
+  await waitForAgentMessage((m) => m.type === 'sign-response' && m.id === removedSignId, 'rejected after selection removal');
+  const sessionConn3 = 'dd11aa23';
+  const sessionListId3 = '84'.repeat(16);
+  fireAgent('list-request', { id: sessionListId3, connectionId: sessionConn3, host: sessionHost.binding });
+  const sessionWindow3 = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${sessionListId3}`)),
+    'picker after selection removal',
+  );
+  const sessionView3 = await rpcOk<any>({ type: 'select:get-state', requestId: sessionListId3 }, 'data/select/select.html');
+  assert.deepEqual(sessionView3.selectedIds, [key.id], 'removing a selection keeps the last-choice default');
+  await rpcOk({ type: 'select:decide', requestId: sessionListId3, keyIds: [], action: 'send-once' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === sessionListId3, 'denied after selection removal');
+  await waitFor(() => removedWindows.includes(sessionWindow3.id), 'picker after removal closed');
+
+  // Denying (or an empty selection) does not overwrite the remembered keys.
+  const sessionConn4 = 'dd11aa24';
+  const sessionListId4 = '85'.repeat(16);
+  fireAgent('list-request', { id: sessionListId4, connectionId: sessionConn4, host: sessionHost.binding });
+  const sessionWindow4 = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${sessionListId4}`)),
+    'picker after denied selection',
+  );
+  const sessionView4 = await rpcOk<any>({ type: 'select:get-state', requestId: sessionListId4 }, 'data/select/select.html');
+  assert.deepEqual(sessionView4.selectedIds, [key.id], 'denying leaves the remembered keys unchanged');
+  await rpcOk({ type: 'select:decide', requestId: sessionListId4, keyIds: [], action: 'send-once' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === sessionListId4, 'denied after denied selection');
+  await waitFor(() => removedWindows.includes(sessionWindow4.id), 'picker after denied selection closed');
+
+  // Timed destination selection: keys are stored for the timer and the picker
+  // is skipped until the selection expires.
+  const timedHost = makeHostBinding();
+  const timedConn1 = 'dd11bb21';
+  const timedListId1 = '86'.repeat(16);
+  fireAgent('list-request', { id: timedListId1, connectionId: timedConn1, host: timedHost.binding });
+  const timedWindow1 = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${timedListId1}`)),
+    'timed destination picker',
+  );
+  for (const durationMinutes of [undefined, 1, 10, 300, -15, 15.5, '15', null]) {
+    const invalid = await rpcError({
+      type: 'select:decide',
+      requestId: timedListId1,
+      keyIds: [key.id],
+      action: 'send-timed',
+      ...(durationMinutes !== undefined ? { durationMinutes } : {}),
+    }, 'data/select/select.html');
+    assert.equal(invalid.code, 'invalid-duration', `duration ${String(durationMinutes)} must be rejected`);
+  }
+  await rpcOk({
+    type: 'select:decide',
+    requestId: timedListId1,
+    keyIds: [key.id],
+    action: 'send-timed',
+    durationMinutes: 5,
+  }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === timedListId1, 'timed destination identities');
+  await waitFor(() => removedWindows.includes(timedWindow1.id), 'timed destination picker closed');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 1);
+  assert.equal(state.destinationSelections[0].fingerprint, timedHost.fingerprint);
+  assert.equal(state.destinationSelections[0].mode, 'timed');
+  assert.equal(state.destinationSelections[0].expiresAt, state.destinationSelections[0].startedAt + 5 * 60_000);
+  assert.equal(state.decryptedKeys.length, 0, 'a timed selection must not create decryption grants');
+  assert.equal(activeGrantTimers().length, 1);
+  assert.equal(activeGrantTimers()[0].delay, 5 * 60_000);
+
+  const timedConn2 = 'dd11bb22';
+  const timedListId2 = '87'.repeat(16);
+  const windowsBeforeTimedQuiet = createdWindows.length;
+  fireAgent('list-request', { id: timedListId2, connectionId: timedConn2, host: timedHost.binding });
+  const timedIdentities2 = await waitForAgentMessage(
+    (m) => m.type === 'identities' && m.id === timedListId2,
+    'timed destination quiet identities',
+  );
+  assert.deepEqual(timedIdentities2.keys, [{ blob: keyBlobB64, comment: 'Test key' }]);
+  assert.equal(createdWindows.length, windowsBeforeTimedQuiet, 'timed selection skips the picker');
+
+  const timedSignId = '9a'.repeat(16);
+  const timedSignData = Buffer.from('timed selection authorizes signatures');
+  const windowsBeforeTimedSign = signConfirmWindows().length;
+  fireAgent('sign-request', {
+    id: timedSignId, connectionId: timedConn2, host: timedHost.binding, keyBlob: keyBlobB64,
+    data: timedSignData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const timedSigned = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === timedSignId,
+    'timed selection signed response',
+  );
+  assert.equal(timedSigned.ok, true);
+  assert.equal(signConfirmWindows().length, windowsBeforeTimedSign, 'active timed selection signs without a confirmation window');
+  verifyEd25519Signature(publicBlob, timedSignData, Buffer.from(timedSigned.signature, 'base64'));
+
+  // Expiry removes the selection even before the timer callback runs.
+  monotonicOffsetMs += 5 * 60_000;
+  const timedConn3 = 'dd11bb23';
+  const timedListId3 = '89'.repeat(16);
+  fireAgent('list-request', { id: timedListId3, connectionId: timedConn3, host: timedHost.binding });
+  const expiredTimedWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${timedListId3}`)),
+    'picker after timed destination expiry',
+  );
+  const expiredTimedView = await rpcOk<any>({ type: 'select:get-state', requestId: timedListId3 }, 'data/select/select.html');
+  assert.deepEqual(expiredTimedView.selectedIds, [key.id], 'expired timed grants still preselect the last choice but advertise nothing until the user sends');
+  await rpcOk({ type: 'select:decide', requestId: timedListId3, keyIds: [], action: 'send-once' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === timedListId3, 'expired timed destination denial');
+  await waitFor(() => removedWindows.includes(expiredTimedWindow.id), 'expired timed picker closed');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 0, 'expired destination selection must be removed');
+  assert.equal(activeGrantTimers().length, 0, 'expired selection timer must be cancelled');
+
+  // After the timed grant expires, the same key asks for approval again.
+  const expiredSignId = 'e4'.repeat(16);
+  fireAgent('sign-request', {
+    id: expiredSignId, connectionId: timedConn2, host: timedHost.binding, keyBlob: keyBlobB64,
+    data: Buffer.from('timed selection expired still confirms').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const expiredSignView = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === expiredSignId ? view : null;
+  }, 'confirmation after timed destination expiry');
+  assert.equal(expiredSignView.hostFingerprint, timedHost.fingerprint);
+  await rpcOk({ type: 'confirm:decide', requestId: expiredSignId, decision: 'reject' }, 'data/confirm/confirm.html');
+  await waitForAgentMessage((m) => m.type === 'sign-response' && m.id === expiredSignId, 'rejected after timed expiry');
+
+  // A fresh destination asks, and its send-once choice authorizes signing for
+  // that connection without another confirmation window.
+  const hostB = makeHostBinding();
   const chosenSignConn = 'aa11bb2b';
   const chosenListId = 'a4'.repeat(16);
   fireAgent('list-request', { id: chosenListId, connectionId: chosenSignConn, host: hostB.binding });
@@ -1226,33 +1342,37 @@ test('service worker: per-key encryption, native-client agent approvals, session
     () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${chosenListId}`)),
     'chosen destination window',
   );
-  await rpcOk({ type: 'select:decide', requestId: chosenListId, keyIds: [key.id], remember: false }, 'data/select/select.html');
+  await rpcOk({ type: 'select:decide', requestId: chosenListId, keyIds: [key.id], action: 'send-once' }, 'data/select/select.html');
   await waitFor(() => removedWindows.includes(chosenWindow.id), 'chosen destination window closed');
   const chosenSignId = 'a5'.repeat(16);
   const chosenData = Buffer.from('chosen destination challenge');
+  const windowsBeforeChosenSign = signConfirmWindows().length;
   fireAgent('sign-request', {
-    id: chosenSignId,
-    connectionId: chosenSignConn,
-    host: hostB.binding,
-    keyBlob: keyBlobB64,
-    data: chosenData.toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: chosenSignId, connectionId: chosenSignConn, host: hostB.binding, keyBlob: keyBlobB64,
+    data: chosenData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
-  const destView = await waitFor(async () => {
-    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
-    return view && view.requestId === chosenSignId ? view : null;
-  }, 'destination approval prompt');
-  assert.equal(destView.hostFingerprint, hostB.fingerprint);
-  assert.equal(destView.hostLabel, null);
-  assert.equal(destView.isForwarding, false);
-  await rpcOk({ type: 'confirm:decide', requestId: chosenSignId, decision: 'reject' }, 'data/confirm/confirm.html');
-  const destRejected = await waitForAgentMessage(
+  const chosenSigned = await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === chosenSignId,
-    'destination sign rejection',
+    'chosen destination signed response',
   );
-  assert.equal(destRejected.ok, false);
-  assert.equal(destRejected.reason, 'rejected');
+  assert.equal(chosenSigned.ok, true);
+  assert.equal(signConfirmWindows().length, windowsBeforeChosenSign, 'send once signs this connection without a confirmation window');
+  verifyEd25519Signature(publicBlob, chosenData, Buffer.from(chosenSigned.signature, 'base64'));
+
+  // Signing with a key not selected for a destination is refused without a prompt.
+  const windowsBeforeEnforced = createdWindows.length;
+  const unselectedSignId2 = 'a3'.repeat(16);
+  fireAgent('sign-request', {
+    id: unselectedSignId2, connectionId: 'aa11bb24', host: hostB.binding, keyBlob: keyBlobB64,
+    data: Buffer.from('not chosen').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const unselected = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === unselectedSignId2,
+    'not-selected refusal',
+  );
+  assert.equal(unselected.ok, false);
+  assert.equal(unselected.reason, 'not-selected');
+  assert.equal(createdWindows.length, windowsBeforeEnforced);
 
   // A forged host signature makes the binding untrusted; the connection is
   // treated as unbound and opens the unidentified-client picker.
@@ -1269,7 +1389,12 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(forgedView.hostKeyType, null);
   assert.deepEqual(forgedView.selectedIds, []);
   assert.match(forgedView.warning, /local process/);
-  await rpcOk({ type: 'select:decide', requestId: forgedId, keyIds: [key.id], remember: true }, 'data/select/select.html');
+  const forgedSession = await rpcError(
+    { type: 'select:decide', requestId: forgedId, keyIds: [key.id], action: 'send-session' },
+    'data/select/select.html',
+  );
+  assert.equal(forgedSession.code, 'invalid-selection', 'unidentified clients cannot get a destination selection');
+  await rpcOk({ type: 'select:decide', requestId: forgedId, keyIds: [key.id], action: 'send-once' }, 'data/select/select.html');
   const forgedIdentities = await waitForAgentMessage(
     (m) => m.type === 'identities' && m.id === forgedId,
     'forged binding identities',
@@ -1277,7 +1402,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.deepEqual(forgedIdentities.keys, [{ blob: keyBlobB64, comment: 'Test key' }]);
   await waitFor(() => removedWindows.includes(forgedWindow.id), 'forged binding picker closed');
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.hostMappings.length, 1, 'a forged binding must not create a remembered destination');
+  assert.equal(state.destinationSelections.length, 0, 'a forged binding must not create a destination selection');
 
   // Forwarded connections get nothing unless explicitly allowed.
   const forwardingHost = makeHostBinding(true);
@@ -1290,13 +1415,8 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.deepEqual(forwardingIdentities.keys, []);
   const forwardingSignId = 'a8'.repeat(16);
   fireAgent('sign-request', {
-    id: forwardingSignId,
-    connectionId: 'aa11bb26',
-    host: forwardingHost.binding,
-    keyBlob: keyBlobB64,
-    data: Buffer.from('forwarded').toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: forwardingSignId, connectionId: 'aa11bb26', host: forwardingHost.binding, keyBlob: keyBlobB64,
+    data: Buffer.from('forwarded').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const forwardingSign = await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === forwardingSignId,
@@ -1305,25 +1425,12 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(forwardingSign.ok, false);
   assert.equal(forwardingSign.reason, 'forwarding-denied');
 
-  // Turning confirmation off lets a remembered destination list its keys
-  // without a window.
-  await rpcOk({ type: 'ui:update-settings', settings: { alwaysConfirmSelection: false } });
-  const quietId = 'a9'.repeat(16);
-  const quietWindowsBefore = createdWindows.length;
-  fireAgent('list-request', { id: quietId, connectionId: 'aa11bb27', host: hostA.binding });
-  const quietIdentities = await waitForAgentMessage(
-    (m) => m.type === 'identities' && m.id === quietId,
-    'quiet identities',
-  );
-  assert.deepEqual(quietIdentities.keys, [{ blob: keyBlobB64, comment: 'Test key' }]);
-  assert.equal(createdWindows.length, quietWindowsBefore);
-
-  // New destinations still ask even when confirmation is off.
+  // Every new destination asks.
   const firstContactId = 'b1'.repeat(16);
   fireAgent('list-request', { id: firstContactId, connectionId: 'aa11bb28', host: hostB.binding });
   const firstContactWindow = await waitFor(
     () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${firstContactId}`)),
-    'first contact still asks',
+    'fresh destination asks',
   );
 
   // Closing the destination prompt denies without keys.
@@ -1349,22 +1456,27 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.deepEqual(noneIdentities.keys, []);
   assert.equal(createdWindows.length, windowsBeforeNone, 'unbound policy none must not open a picker');
 
-  // Unidentified clients still open the picker when confirmation is off,
-  // because there is no remembered destination to reuse.
+  // Unidentified clients open the picker when the policy is ask.
   await rpcOk({ type: 'ui:update-settings', settings: { unboundPolicy: 'ask' } });
   const unboundQuietId = 'b4'.repeat(16);
   fireAgent('list-request', { id: unboundQuietId, connectionId: 'aa11bb2d', host: null });
   const unboundQuietWindow = await waitFor(
     () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${unboundQuietId}`)),
-    'unbound still asks with confirmation off',
+    'unbound still asks',
   );
   const unboundQuietView = await rpcOk<any>({ type: 'select:get-state', requestId: unboundQuietId }, 'data/select/select.html');
   assert.equal(unboundQuietView.unbound, true);
   assert.equal(unboundQuietView.hostFingerprint, null);
   assert.deepEqual(unboundQuietView.selectedIds, []);
-  assert.equal(unboundQuietView.rememberDefault, false);
   assert.equal(unboundQuietView.candidates.length, 1);
-  await rpcOk({ type: 'select:decide', requestId: unboundQuietId, keyIds: [key.id], remember: false }, 'data/select/select.html');
+  const unboundSession = await rpcError({
+    type: 'select:decide',
+    requestId: unboundQuietId,
+    keyIds: [key.id],
+    action: 'send-session',
+  }, 'data/select/select.html');
+  assert.equal(unboundSession.code, 'invalid-selection', 'unidentified clients cannot get session destination selections');
+  await rpcOk({ type: 'select:decide', requestId: unboundQuietId, keyIds: [key.id], action: 'send-once' }, 'data/select/select.html');
   const unboundQuietIdentities = await waitForAgentMessage(
     (m) => m.type === 'identities' && m.id === unboundQuietId,
     'unbound quiet identities',
@@ -1389,13 +1501,8 @@ test('service worker: per-key encryption, native-client agent approvals, session
   const offerAllSignId = 'b6'.repeat(16);
   const offerAllData = Buffer.from('offer all challenge');
   fireAgent('sign-request', {
-    id: offerAllSignId,
-    connectionId: offerAllConn,
-    host: null,
-    keyBlob: keyBlobB64,
-    data: offerAllData.toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: offerAllSignId, connectionId: offerAllConn, host: null, keyBlob: keyBlobB64,
+    data: offerAllData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const offerAllSignView = await waitFor(async () => {
     const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
@@ -1414,13 +1521,8 @@ test('service worker: per-key encryption, native-client agent approvals, session
   await rpcOk({ type: 'ui:update-settings', settings: { unboundPolicy: 'ask' } });
   const afterPolicySignId = 'b7'.repeat(16);
   fireAgent('sign-request', {
-    id: afterPolicySignId,
-    connectionId: offerAllConn,
-    host: null,
-    keyBlob: keyBlobB64,
-    data: Buffer.from('policy changed').toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: afterPolicySignId, connectionId: offerAllConn, host: null, keyBlob: keyBlobB64,
+    data: Buffer.from('policy changed').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const afterPolicySign = await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === afterPolicySignId,
@@ -1428,11 +1530,10 @@ test('service worker: per-key encryption, native-client agent approvals, session
   );
   assert.equal(afterPolicySign.ok, false);
   assert.equal(afterPolicySign.reason, 'not-selected');
-  await rpcOk({ type: 'ui:update-settings', settings: { unboundPolicy: 'ask', alwaysConfirmSelection: true } });
 
   // A client disconnect cancels an open destination prompt.
   const cancelSelectionId = 'b3'.repeat(16);
-  fireAgent('list-request', { id: cancelSelectionId, connectionId: 'aa11bb2a', host: hostA.binding });
+  fireAgent('list-request', { id: cancelSelectionId, connectionId: 'aa11bb2a', host: makeHostBinding().binding });
   const cancelWindow = await waitFor(
     () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${cancelSelectionId}`)),
     'cancel destination window',
@@ -1445,17 +1546,109 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.deepEqual(cancelledIdentities.keys, []);
   await waitFor(() => removedWindows.includes(cancelWindow.id), 'cancel destination window closed');
 
-  // Destination labels can be renamed while keys are locked, and destinations
-  // can be forgotten.
+  // The toolbar context menu's "Forget all key selections" clears active
+  // destination grants, per-connection picker authorizations, and remembered
+  // last-choice defaults.
+  const menuHost = makeHostBinding();
+  const menuConnSession = 'aa11bb50';
+  const menuListSessionId = '5a'.repeat(16);
+  fireAgent('list-request', { id: menuListSessionId, connectionId: menuConnSession, host: menuHost.binding });
+  const menuSessionWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${menuListSessionId}`)),
+    'context menu session picker',
+  );
+  await rpcOk({ type: 'select:decide', requestId: menuListSessionId, keyIds: [key.id], action: 'send-session' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === menuListSessionId, 'context menu session identities');
+  await waitFor(() => removedWindows.includes(menuSessionWindow.id), 'context menu session picker closed');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 1);
+  assert.ok(storage[DESTINATION_KEY_MEMORY_STORAGE_KEY], 'remembered selections are stored before clearing');
+
+  const menuHostConn = makeHostBinding();
+  const menuConnOnce = 'aa11bb51';
+  const menuListOnceId = '5b'.repeat(16);
+  fireAgent('list-request', { id: menuListOnceId, connectionId: menuConnOnce, host: menuHostConn.binding });
+  const menuOnceWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${menuListOnceId}`)),
+    'context menu send-once picker',
+  );
+  await rpcOk({ type: 'select:decide', requestId: menuListOnceId, keyIds: [key.id], action: 'send-once' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === menuListOnceId, 'context menu send-once identities');
+  await waitFor(() => removedWindows.includes(menuOnceWindow.id), 'context menu send-once picker closed');
+  const menuSignBeforeId = '5d'.repeat(16);
+  fireAgent('sign-request', {
+    id: menuSignBeforeId, connectionId: menuConnOnce, host: menuHostConn.binding, keyBlob: keyBlobB64,
+    data: Buffer.from('authorized before menu clear').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const menuSignedBefore = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === menuSignBeforeId,
+    'signed before menu clear',
+  );
+  assert.equal(menuSignedBefore.ok, true);
+
+  onContextMenuClickedEvent.fire({ menuItemId: 'forget-key-selections' }, {});
+  await waitFor(async () => {
+    const current = await rpcOk<any>({ type: 'ui:get-state' });
+    return current.destinationSelections.length === 0 && storage[DESTINATION_KEY_MEMORY_STORAGE_KEY] === undefined;
+  }, 'context menu clears key selections');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 0);
+  assert.equal(storage[DESTINATION_KEY_MEMORY_STORAGE_KEY], undefined, 'context menu clears remembered selections');
+
+  const menuSignAfterId = '5e'.repeat(16);
+  fireAgent('sign-request', {
+    id: menuSignAfterId, connectionId: menuConnOnce, host: menuHostConn.binding, keyBlob: keyBlobB64,
+    data: Buffer.from('authorization cleared').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const menuSignAfter = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === menuSignAfterId,
+    'refused after menu clear',
+  );
+  assert.equal(menuSignAfter.ok, false);
+  assert.equal(menuSignAfter.reason, 'not-selected');
+
+  const menuConnAfter = 'aa11bb52';
+  const menuListAfterId = '5c'.repeat(16);
+  fireAgent('list-request', { id: menuListAfterId, connectionId: menuConnAfter, host: menuHost.binding });
+  const menuAfterWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${menuListAfterId}`)),
+    'picker after menu clear',
+  );
+  const menuAfterView = await rpcOk<any>({ type: 'select:get-state', requestId: menuListAfterId }, 'data/select/select.html');
+  assert.deepEqual(menuAfterView.selectedIds, [], 'forgetting key selections clears remembered defaults too');
+  await rpcOk({ type: 'select:decide', requestId: menuListAfterId, keyIds: [], action: 'send-once' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === menuListAfterId, 'denied after menu clear');
+  await waitFor(() => removedWindows.includes(menuAfterWindow.id), 'picker after menu clear closed');
+
+  // A session selection is cleared when the vault locks.
+  const lockSelHost = makeHostBinding();
+  const lockSelListId = 'b8'.repeat(16);
+  fireAgent('list-request', { id: lockSelListId, connectionId: 'aa11bb2f', host: lockSelHost.binding });
+  await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${lockSelListId}`)),
+    'lock selection picker',
+  );
+  await rpcOk({ type: 'select:decide', requestId: lockSelListId, keyIds: [key.id], action: 'send-session' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === lockSelListId, 'lock selection identities');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 1);
   await rpcOk({ type: 'vault:lock' });
-  await rpcOk({ type: 'ui:update-host', fingerprint: hostA.fingerprint, label: 'Build server' }, 'data/options/options.html');
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.vault.status, 'locked');
-  assert.equal(state.hostMappings[0].label, 'Build server');
-  await rpcOk({ type: 'ui:remove-host', fingerprint: hostA.fingerprint }, 'data/options/options.html');
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.hostMappings.length, 0);
+  assert.equal(state.destinationSelections.length, 0, 'locking clears destination selections');
   await rpcOk({ type: 'vault:unlock', password: PASSWORD });
+
+  // Locking clears destination grants but not the remembered last choice.
+  const lockMemoryListId = 'b9'.repeat(16);
+  fireAgent('list-request', { id: lockMemoryListId, connectionId: 'aa11bb31', host: lockSelHost.binding });
+  const lockMemoryWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${lockMemoryListId}`)),
+    'picker after lock for remembered keys',
+  );
+  const lockMemoryView = await rpcOk<any>({ type: 'select:get-state', requestId: lockMemoryListId }, 'data/select/select.html');
+  assert.deepEqual(lockMemoryView.selectedIds, [key.id], 'the remembered keys survive lock and unlock');
+  await rpcOk({ type: 'select:decide', requestId: lockMemoryListId, keyIds: [], action: 'send-once' }, 'data/select/select.html');
+  await waitForAgentMessage((m) => m.type === 'identities' && m.id === lockMemoryListId, 'denied after lock');
+  await waitFor(() => removedWindows.includes(lockMemoryWindow.id), 'picker after lock closed');
 
   await rpcOk({ type: 'key:delete', id: key.id });
   state = await rpcOk<any>({ type: 'ui:get-state' });
@@ -1517,26 +1710,31 @@ test('service worker: per-key encryption, native-client agent approvals, session
   const protectedView = await rpcOk<any>({ type: 'select:get-state', requestId: protectedListId }, 'data/select/select.html');
   assert.equal(protectedView.candidates.length, 1);
   assert.equal(protectedView.candidates[0].id, protectedKey.id);
-  await rpcOk({ type: 'select:decide', requestId: protectedListId, keyIds: [protectedKey.id], remember: false }, 'data/select/select.html');
+  assert.equal(protectedView.candidates[0].passphraseProtected, true);
+  assert.equal(protectedView.selectionTimedMinutes, 240);
+  // Key selection never asks for or checks the key password.
+  await rpcOk({
+    type: 'select:decide',
+    requestId: protectedListId,
+    keyIds: [protectedKey.id],
+    action: 'send-once',
+  }, 'data/select/select.html');
   const protectedIdentities = await waitForAgentMessage(
     (m) => m.type === 'identities' && m.id === protectedListId,
     'protected key identities',
   );
   assert.deepEqual(protectedIdentities.keys, [{ blob: protectedKeyBlobB64, comment: 'Protected key' }]);
   await waitFor(() => removedWindows.includes(protectedWindow.id), 'protected key picker closed');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.decryptedKeys.length, 0, 'selecting a protected key must not decrypt it');
 
   // Signing prompts for the password inside the confirmation dialog. Missing
   // or wrong passwords leave the request pending for retry.
   const protectedSignId = 'cb'.repeat(16);
   const protectedData = Buffer.from('protected challenge');
   fireAgent('sign-request', {
-    id: protectedSignId,
-    connectionId: protectedConn,
-    host: null,
-    keyBlob: protectedKeyBlobB64,
-    data: protectedData.toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: protectedSignId, connectionId: protectedConn, host: null, keyBlob: protectedKeyBlobB64,
+    data: protectedData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const protectedConfirm = await waitFor(async () => {
     const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
@@ -1545,19 +1743,30 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(protectedConfirm.keyId, protectedKey.id);
   assert.equal(protectedConfirm.keyName, 'Protected key');
   assert.equal(protectedConfirm.passphraseProtected, true);
+  assert.equal(protectedConfirm.keyPasswordCached, false);
+  assert.equal(protectedConfirm.timedDecryptionMinutes, 60);
   assert.equal('keepassQuery' in protectedConfirm, false);
 
-  // Reusable choices still require the key password before creating anything.
   const missingPassword = await rpcError(
     { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-session' },
     'data/confirm/confirm.html',
   );
   assert.equal(missingPassword.code, 'passphrase-required');
   const wrongPassword = await rpcError(
-    { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-timed', grantDurationMinutes: 15, keyPassword: 'wrong key password' },
+    { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-timed', durationMinutes: 15, keyPassword: 'wrong key password' },
     'data/confirm/confirm.html',
   );
   assert.equal(wrongPassword.code, 'wrong-passphrase');
+  for (const durationMinutes of [undefined, 1, 10, 300, -15, 15.5, '15', null]) {
+    const invalid = await rpcError({
+      type: 'confirm:decide',
+      requestId: protectedSignId,
+      decision: 'allow-timed',
+      keyPassword: keyPassphrase,
+      ...(durationMinutes !== undefined ? { durationMinutes } : {}),
+    }, 'data/confirm/confirm.html');
+    assert.equal(invalid.code, 'invalid-duration', `decryption duration ${String(durationMinutes)} must be rejected`);
+  }
   await sleep(30);
   assert.ok(
     !publishedAgentData().some((m) => m.type === 'sign-response' && m.id === protectedSignId),
@@ -1566,9 +1775,9 @@ test('service worker: per-key encryption, native-client agent approvals, session
   const stillPending = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
   assert.equal(stillPending.requestId, protectedSignId);
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0, 'wrong or missing passwords must not create a grant');
+  assert.equal(state.decryptedKeys.length, 0, 'wrong or missing passwords must not keep the key decrypted');
 
-  // Allow once does not cache the decrypted key.
+  // Decrypt once signs now and does not cache the decrypted key.
   await rpcOk(
     { type: 'confirm:decide', requestId: protectedSignId, decision: 'allow-once', keyPassword: keyPassphrase },
     'data/confirm/confirm.html',
@@ -1580,143 +1789,257 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(protectedSigned.ok, true);
   verifyEd25519Signature(protectedPublicBlob, protectedData, Buffer.from(protectedSigned.signature, 'base64'));
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0);
+  assert.equal(state.decryptedKeys.length, 0);
   assert.equal('unlocked' in state.keys[0], false);
 
   // The next use still asks for the password because allow-once cached nothing.
   const protectedSign2Id = 'cd'.repeat(16);
   const protectedData2 = Buffer.from('protected challenge two');
   fireAgent('sign-request', {
-    id: protectedSign2Id,
-    connectionId: protectedConn,
-    host: null,
-    keyBlob: protectedKeyBlobB64,
-    data: protectedData2.toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: protectedSign2Id, connectionId: protectedConn, host: null, keyBlob: protectedKeyBlobB64,
+    data: protectedData2.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const protectedConfirm2 = await waitFor(async () => {
     const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
     return view && view.requestId === protectedSign2Id ? view : null;
   }, 'second protected signature prompt');
   assert.equal(protectedConfirm2.passphraseProtected, true);
+  assert.equal(protectedConfirm2.keyPasswordCached, false);
 
-  // Approving a session grant caches the signing key for the grant lifetime.
+  // Choosing "decrypt for session" caches the decrypted key.
   await rpcOk(
     { type: 'confirm:decide', requestId: protectedSign2Id, decision: 'allow-session', keyPassword: keyPassphrase },
     'data/confirm/confirm.html',
   );
   const protectedSigned2 = await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === protectedSign2Id,
-    'protected session granted response',
+    'protected session decrypted response',
   );
   assert.equal(protectedSigned2.ok, true);
   verifyEd25519Signature(protectedPublicBlob, protectedData2, Buffer.from(protectedSigned2.signature, 'base64'));
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 1);
-  assert.equal(state.sessionGrants[0].keyId, protectedKey.id);
-  assert.equal(state.sessionGrants[0].expiresAt, null);
+  assert.equal(state.decryptedKeys.length, 1);
+  assert.equal(state.decryptedKeys[0].keyId, protectedKey.id);
+  assert.equal(state.decryptedKeys[0].keyName, 'Protected key');
+  assert.equal(state.decryptedKeys[0].expiresAt, null);
   assert.equal('unlocked' in state.keys[0], false);
 
-  const windowsBeforeProtectedAuto = signConfirmWindows().length;
+  // Because the picker explicitly authorized this connection and the key is
+  // now decrypted, the next signature signs without a confirmation window.
+  const windowsBeforeCachedSign = signConfirmWindows().length;
   const protectedSign3Id = 'ce'.repeat(16);
   const protectedData3 = Buffer.from('protected challenge three');
   fireAgent('sign-request', {
-    id: protectedSign3Id,
-    connectionId: protectedConn,
-    host: null,
-    keyBlob: protectedKeyBlobB64,
-    data: protectedData3.toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: protectedSign3Id, connectionId: protectedConn, host: null, keyBlob: protectedKeyBlobB64,
+    data: protectedData3.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const protectedSigned3 = await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === protectedSign3Id,
-    'protected grant-covered response',
+    'cached decryption signed response',
   );
   assert.equal(protectedSigned3.ok, true);
+  assert.equal(signConfirmWindows().length, windowsBeforeCachedSign, 'decrypted key in an authorized connection signs without a confirmation window');
   verifyEd25519Signature(protectedPublicBlob, protectedData3, Buffer.from(protectedSigned3.signature, 'base64'));
-  assert.equal(signConfirmWindows().length, windowsBeforeProtectedAuto, 'cached grant key must sign without another prompt');
 
-  // Revoking the grant removes the cached key: the password prompt returns.
-  await rpcOk({ type: 'ui:revoke-session-grants' });
+  // Forgetting decrypted keys clears the cache without touching selection:
+  // the password prompt returns.
+  await rpcOk({ type: 'ui:revoke-decrypted-keys' });
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0);
+  assert.equal(state.decryptedKeys.length, 0);
   const protectedSign4Id = 'cf'.repeat(16);
   const protectedData4 = Buffer.from('protected challenge four');
   fireAgent('sign-request', {
-    id: protectedSign4Id,
-    connectionId: protectedConn,
-    host: null,
-    keyBlob: protectedKeyBlobB64,
-    data: protectedData4.toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: protectedSign4Id, connectionId: protectedConn, host: null, keyBlob: protectedKeyBlobB64,
+    data: protectedData4.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const protectedConfirm4 = await waitFor(async () => {
     const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
     return view && view.requestId === protectedSign4Id ? view : null;
   }, 'protected password prompt after revoke');
   assert.equal(protectedConfirm4.passphraseProtected, true);
+  assert.equal(protectedConfirm4.keyPasswordCached, false);
 
-  // A timed grant caches the key too, then expiry clears it.
+  // A timed decryption caches the key for its own separate duration, then
+  // expiry clears it.
   await rpcOk(
-    { type: 'confirm:decide', requestId: protectedSign4Id, decision: 'allow-timed', grantDurationMinutes: 5, keyPassword: keyPassphrase },
+    { type: 'confirm:decide', requestId: protectedSign4Id, decision: 'allow-timed', durationMinutes: 5, keyPassword: keyPassphrase },
     'data/confirm/confirm.html',
   );
   const protectedSigned4 = await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === protectedSign4Id,
-    'protected timed granted response',
+    'protected timed decrypted response',
   );
   assert.equal(protectedSigned4.ok, true);
   verifyEd25519Signature(protectedPublicBlob, protectedData4, Buffer.from(protectedSigned4.signature, 'base64'));
   state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 1);
-  assert.equal(state.sessionGrants[0].expiresAt, state.sessionGrants[0].grantedAt + 5 * 60_000);
+  assert.equal(state.decryptedKeys.length, 1);
+  assert.equal(state.decryptedKeys[0].expiresAt, state.decryptedKeys[0].decryptedAt + 5 * 60_000);
+  assert.equal(activeGrantTimers().length, 1);
+  assert.equal(activeGrantTimers()[0].delay, 5 * 60_000);
 
-  const windowsBeforeProtectedTimedAuto = signConfirmWindows().length;
   const protectedSign5Id = 'd0'.repeat(16);
   const protectedData5 = Buffer.from('protected timed covered');
+  const windowsBeforeTimedCachedSign = signConfirmWindows().length;
   fireAgent('sign-request', {
-    id: protectedSign5Id,
-    connectionId: protectedConn,
-    host: null,
-    keyBlob: protectedKeyBlobB64,
-    data: protectedData5.toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: protectedSign5Id, connectionId: protectedConn, host: null, keyBlob: protectedKeyBlobB64,
+    data: protectedData5.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const protectedSigned5 = await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === protectedSign5Id,
-    'protected timed grant-covered response',
+    'protected timed decrypted signed response',
   );
   assert.equal(protectedSigned5.ok, true);
+  assert.equal(signConfirmWindows().length, windowsBeforeTimedCachedSign, 'timed decrypted key in an authorized connection signs without a confirmation window');
   verifyEd25519Signature(protectedPublicBlob, protectedData5, Buffer.from(protectedSigned5.signature, 'base64'));
-  assert.equal(signConfirmWindows().length, windowsBeforeProtectedTimedAuto, 'cached timed key must sign without another prompt');
 
+  // A timer callback removes the decrypted key and rejects further cached use.
   monotonicOffsetMs += 5 * 60_000;
+  activeGrantTimers()[0].run();
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.decryptedKeys.length, 0, 'timer expiry must forget the decrypted key');
+  assert.equal(activeGrantTimers().length, 0, 'fired decryption timer must not remain active');
+
   const protectedSign6Id = 'd1'.repeat(16);
   fireAgent('sign-request', {
-    id: protectedSign6Id,
-    connectionId: protectedConn,
-    host: null,
-    keyBlob: protectedKeyBlobB64,
-    data: Buffer.from('protected after timed expiry').toString('base64'),
-    flags: 0,
-    expiresAt: Date.now() + 60_000,
+    id: protectedSign6Id, connectionId: protectedConn, host: null, keyBlob: protectedKeyBlobB64,
+    data: Buffer.from('protected after timed expiry').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
   });
   const protectedConfirm6 = await waitFor(async () => {
     const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
     return view && view.requestId === protectedSign6Id ? view : null;
   }, 'protected password prompt after timed expiry');
   assert.equal(protectedConfirm6.passphraseProtected, true);
-  state = await rpcOk<any>({ type: 'ui:get-state' });
-  assert.equal(state.sessionGrants.length, 0, 'expired protected grant must be removed');
+  assert.equal(protectedConfirm6.keyPasswordCached, false);
   await rpcOk({ type: 'confirm:decide', requestId: protectedSign6Id, decision: 'reject' }, 'data/confirm/confirm.html');
   await waitForAgentMessage(
     (m) => m.type === 'sign-response' && m.id === protectedSign6Id,
     'protected expired request rejection',
   );
+
+  // The toolbar context menu also forgets decrypted keys without affecting
+  // destination key selection.
+  const cacheAgainId = 'd2'.repeat(16);
+  fireAgent('sign-request', {
+    id: cacheAgainId, connectionId: protectedConn, host: null, keyBlob: protectedKeyBlobB64,
+    data: Buffer.from('decrypt again for context menu').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  await waitFor(async () => (await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html'))?.requestId === cacheAgainId, 'context menu cache prompt');
+  await rpcOk({ type: 'confirm:decide', requestId: cacheAgainId, decision: 'allow-session', keyPassword: keyPassphrase }, 'data/confirm/confirm.html');
+  await waitForAgentMessage((m) => m.type === 'sign-response' && m.id === cacheAgainId, 'context menu cache signed');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.decryptedKeys.length, 1);
+  onContextMenuClickedEvent.fire({ menuItemId: 'forget-key-selections' }, {});
+  await sleep(20);
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.decryptedKeys.length, 1, 'forgetting key selections must not clear decrypted keys');
+  onContextMenuClickedEvent.fire({ menuItemId: 'clear-decrypted-keys' }, {});
+  await waitFor(async () => (await rpcOk<any>({ type: 'ui:get-state' })).decryptedKeys.length === 0, 'context menu clears decrypted keys');
+
+  // A verified destination session selection for a protected key is saved
+  // without any password. Decryption stays a separate, per-signing choice.
+  const protectedHost = makeHostBinding();
+  const protectedHostConn1 = 'ee11aa21';
+  const protectedHostListId1 = '8b'.repeat(16);
+  fireAgent('list-request', { id: protectedHostListId1, connectionId: protectedHostConn1, host: protectedHost.binding });
+  const protectedHostWindow = await waitFor(
+    () => createdWindows.find((w) => w.url.includes(`data/select/select.html?request=${protectedHostListId1}`)),
+    'protected destination selection picker',
+  );
+  await rpcOk({
+    type: 'select:decide',
+    requestId: protectedHostListId1,
+    keyIds: [protectedKey.id],
+    action: 'send-session',
+  }, 'data/select/select.html');
+  const protectedHostIdentities = await waitForAgentMessage(
+    (m) => m.type === 'identities' && m.id === protectedHostListId1,
+    'protected destination selection identities',
+  );
+  assert.deepEqual(protectedHostIdentities.keys, [{ blob: protectedKeyBlobB64, comment: 'Protected key' }]);
+  await waitFor(() => removedWindows.includes(protectedHostWindow.id), 'protected destination selection picker closed');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 1);
+  assert.equal(state.destinationSelections[0].fingerprint, protectedHost.fingerprint);
+  assert.equal(state.decryptedKeys.length, 0, 'destination selection must not decrypt the protected key');
+
+  const protectedHostConn2 = 'ee11aa22';
+  const protectedHostListId2 = '8c'.repeat(16);
+  const windowsBeforeProtectedQuiet = createdWindows.length;
+  fireAgent('list-request', { id: protectedHostListId2, connectionId: protectedHostConn2, host: protectedHost.binding });
+  const protectedHostIdentities2 = await waitForAgentMessage(
+    (m) => m.type === 'identities' && m.id === protectedHostListId2,
+    'protected destination quiet identities',
+  );
+  assert.deepEqual(protectedHostIdentities2.keys, [{ blob: protectedKeyBlobB64, comment: 'Protected key' }]);
+  assert.equal(createdWindows.length, windowsBeforeProtectedQuiet, 'session selection skips the picker for a protected key too');
+
+  const protectedHostSignId = '8e'.repeat(16);
+  const protectedHostData = Buffer.from('protected destination separate decryption');
+  fireAgent('sign-request', {
+    id: protectedHostSignId, connectionId: protectedHostConn2, host: protectedHost.binding, keyBlob: protectedKeyBlobB64,
+    data: protectedHostData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const protectedHostConfirm = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === protectedHostSignId ? view : null;
+  }, 'protected destination signing prompt');
+  assert.equal(protectedHostConfirm.keyPasswordCached, false, 'selection did not decrypt the key');
+  await rpcOk(
+    { type: 'confirm:decide', requestId: protectedHostSignId, decision: 'allow-session', keyPassword: keyPassphrase },
+    'data/confirm/confirm.html',
+  );
+  const protectedHostSigned = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === protectedHostSignId,
+    'protected destination signed response',
+  );
+  assert.equal(protectedHostSigned.ok, true);
+  verifyEd25519Signature(protectedPublicBlob, protectedHostData, Buffer.from(protectedHostSigned.signature, 'base64'));
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.decryptedKeys.length, 1);
+  assert.equal(state.destinationSelections.length, 1);
+
+  // Once decrypted, the active destination selection signs without a prompt.
+  const protectedHostAutoId = 'e5'.repeat(16);
+  const protectedHostAutoData = Buffer.from('protected destination cached auto sign');
+  const windowsBeforeProtectedHostAuto = signConfirmWindows().length;
+  fireAgent('sign-request', {
+    id: protectedHostAutoId, connectionId: protectedHostConn2, host: protectedHost.binding, keyBlob: protectedKeyBlobB64,
+    data: protectedHostAutoData.toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const protectedHostAutoSigned = await waitForAgentMessage(
+    (m) => m.type === 'sign-response' && m.id === protectedHostAutoId,
+    'protected destination cached auto signed response',
+  );
+  assert.equal(protectedHostAutoSigned.ok, true);
+  assert.equal(signConfirmWindows().length, windowsBeforeProtectedHostAuto, 'decrypted key in an active destination selection signs without a confirmation window');
+  verifyEd25519Signature(protectedPublicBlob, protectedHostAutoData, Buffer.from(protectedHostAutoSigned.signature, 'base64'));
+
+  // Forgetting decrypted keys leaves the destination selection in place.
+  await rpcOk({ type: 'ui:revoke-decrypted-keys' });
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.decryptedKeys.length, 0);
+  assert.equal(state.destinationSelections.length, 1);
+
+  // The destination selection alone cannot sign a protected key that is no
+  // longer decrypted: the password prompt returns.
+  const protectedHostAgainId = 'e6'.repeat(16);
+  fireAgent('sign-request', {
+    id: protectedHostAgainId, connectionId: protectedHostConn2, host: protectedHost.binding, keyBlob: protectedKeyBlobB64,
+    data: Buffer.from('protected destination needs password again').toString('base64'), flags: 0, expiresAt: Date.now() + 60_000,
+  });
+  const protectedHostAgainConfirm = await waitFor(async () => {
+    const view = await rpcOk<any>({ type: 'confirm:get-state' }, 'data/confirm/confirm.html');
+    return view && view.requestId === protectedHostAgainId ? view : null;
+  }, 'protected destination password prompt after revoke');
+  assert.equal(protectedHostAgainConfirm.passphraseProtected, true);
+  assert.equal(protectedHostAgainConfirm.keyPasswordCached, false);
+  await rpcOk({ type: 'confirm:decide', requestId: protectedHostAgainId, decision: 'reject' }, 'data/confirm/confirm.html');
+  await waitForAgentMessage((m) => m.type === 'sign-response' && m.id === protectedHostAgainId, 'rejected protected destination after revoke');
+
+  await rpcOk({ type: 'ui:remove-destination-selection', fingerprint: protectedHost.fingerprint }, 'data/options/options.html');
+  state = await rpcOk<any>({ type: 'ui:get-state' });
+  assert.equal(state.destinationSelections.length, 0);
+
   const windowsAfterProtectedGrants = signConfirmWindows().length;
 
   // Encrypted imported keys are stored without asking for their passphrase at
@@ -1809,7 +2132,7 @@ test('service worker: per-key encryption, native-client agent approvals, session
 
   state = await rpcOk<any>({ type: 'ui:get-state' });
   assert.equal(state.vault.status, 'locked', 'changing the password must not unlock the vault');
-  assert.equal(state.sessionGrants.length, 0);
+  assert.equal(state.decryptedKeys.length, 0);
   const changedVaultSnapshot = structuredClone(storage.vault);
   changeError = await rpcError({ type: 'vault:unlock', password: PASSWORD });
   assert.equal(changeError.code, 'invalid-password', 'the old master password must stop working');
@@ -1930,7 +2253,13 @@ test('service worker: per-key encryption, native-client agent approvals, session
   assert.equal(upgraded.keys.length, 1);
   assert.equal(upgraded.keys[0].privateKeyFormat, 'openssh-encrypted');
   assert.deepEqual(upgraded.hostMappings, legacyHostMappings);
-  assert.deepEqual(upgraded.settings, legacySettings);
+  assert.deepEqual(upgraded.settings, {
+    alwaysConfirmSelection: false,
+    allowForwarding: true,
+    unboundPolicy: 'offer-all',
+    selectionTimedMinutes: 15,
+    decryptionTimedMinutes: 15,
+  });
   changeError = await rpcError({ type: 'vault:unlock', password: legacyPassword });
   assert.equal(changeError.code, 'invalid-password');
   await rpcOk({ type: 'vault:unlock', password: legacyNewPassword });
@@ -2006,7 +2335,8 @@ test('service worker: per-key encryption, native-client agent approvals, session
     alwaysConfirmSelection: false,
     allowForwarding: true,
     unboundPolicy: 'offer-all' as const,
-    timedGrantMinutes: 60 as const,
+    selectionTimedMinutes: 60 as const,
+    decryptionTimedMinutes: 15 as const,
   };
   await rpcOk(
     { type: 'ui:update-settings', settings: exportedSettings },

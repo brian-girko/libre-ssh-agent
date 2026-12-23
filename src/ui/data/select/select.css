@@ -225,42 +225,6 @@ body {
   min-block-size: 0;
 }
 
-.remember-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.55rem;
-  margin: 0 0 0.6rem;
-  padding: 0.55rem 0.7rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-muted);
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-
-.remember-row[hidden] {
-  display: none;
-}
-
-.remember-row input {
-  flex: none;
-  width: 1.05rem;
-  height: 1.05rem;
-  margin-top: 0.1rem;
-  accent-color: var(--accent);
-}
-
-.remember-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-  min-inline-size: 0;
-}
-
-.remember-title {
-  font-weight: 700;
-}
-
 .select-footer {
   display: flex;
   flex: none;
@@ -270,12 +234,9 @@ body {
   border-top: 1px solid var(--border);
 }
 
-.select-footer .remember-row {
-  margin: 0;
-}
-
 .select-footer .select-expiry,
-.select-footer .select-actions {
+.select-footer .select-actions,
+.select-footer .select-grant-hint {
   margin: 0;
 }
 
@@ -286,24 +247,60 @@ body {
 
 .select-actions {
   display: grid;
-  grid-template-columns: 1fr 1.4fr;
-  gap: 0.55rem;
+  grid-template-columns: auto auto auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0.3rem;
 }
 
 .select-actions .btn {
+  width: auto;
+  min-width: 0;
   min-height: 42px;
-  width: 100%;
+  padding-inline: 0.45rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.btn-session {
+  border-color: var(--border-strong);
+}
+
+#deny-button {
+  order: 1;
+}
+
+#session-button {
+  order: 2;
+}
+
+#timed-button {
+  order: 3;
+}
+
+#send-button {
+  order: 4;
+  justify-self: end;
 }
 
 .select-actions .btn-primary {
   border-color: var(--accent);
 }
 
-@media (max-width: 380px) {
+@media (max-width: 420px) {
   .select-actions {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .select-actions .btn {
+    width: 100%;
+  }
+
+  #send-button {
+    justify-self: stretch;
+  }
+}
+
+@media (max-width: 380px) {
   .detail-row {
     grid-template-columns: 1fr;
     gap: 0.1rem;

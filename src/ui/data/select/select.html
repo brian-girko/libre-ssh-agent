@@ -46,7 +46,7 @@
 
         <p class="notice notice-error" id="selection-warning" hidden></p>
 
-        <fieldset class="key-picker">
+        <fieldset class="key-picker" id="key-picker">
           <legend>Keys to offer</legend>
           <div class="key-picker-toolbar">
             <div class="key-filter">
@@ -67,21 +67,18 @@
         </fieldset>
 
         <footer class="select-footer">
-          <label class="remember-row" id="remember-row">
-            <input type="checkbox" id="remember-checkbox" title="Tick to save the keys you pick for this exact host key; otherwise you will be asked again next time.">
-            <span class="remember-copy">
-              <span class="remember-title" id="remember-title">This destination isn't remembered yet</span>
-            </span>
-          </label>
-
           <p class="select-expiry">Expires in <span id="expiry-countdown">120</span> seconds. Ignoring this prompt sends no keys.</p>
 
           <p class="form-error" id="selection-error" role="alert" hidden></p>
 
-          <div class="select-actions">
+          <div class="select-actions" id="select-actions">
             <button type="button" class="btn" id="deny-button" title="Deny (Esc)">Deny</button>
-            <button type="button" class="btn btn-primary" id="send-button" disabled title="Send selected keys (Enter)">Send selected keys</button>
+            <button type="button" class="btn btn-session" id="session-button" aria-label="Send selected keys for this session" accesskey="s"><span class="access-key-label">Send for <span class="access-key">s</span>ession</span></button>
+            <button type="button" class="btn btn-session" id="timed-button" accesskey="t"><span class="access-key-label"><span class="access-key">T</span>imed: 15 minutes</span></button>
+            <button type="button" class="btn btn-primary" id="send-button" disabled title="Send selected keys for this connection and allow them to sign (Enter)">Send selected keys</button>
           </div>
+
+          <p class="hint select-grant-hint" id="select-grant-hint">Send selected keys lets these keys sign for this connection without the confirmation window. Send for session and Timed keep allowing them across connections until they end. Password-protected keys still ask for their password when not decrypted.</p>
 
           <p class="visually-hidden" id="select-live" role="status" aria-live="polite"></p>
         </footer>

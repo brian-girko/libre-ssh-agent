@@ -1,6 +1,6 @@
 // Confirmation window UI. Displays exactly one active signing request at a
 // time. Decisions are sent to the service worker, which is the enforcement
-// point for signing, grants, timeouts, and locking.
+// point for signing, decryption lifetimes, timeouts, and locking.
 
 import {
   type ConfirmDecision,
@@ -14,6 +14,7 @@ import {
   type TimedGrantMinutes,
 } from '../../../shared/timed-grant';
 import { buildKeepassAutomationKey } from '../../../shared/keepass';
+import { destinationDisplayLabel } from '../../../shared/destination';
 import {
   isKeePassHelperAvailable,
   requestKeePassPassword,
@@ -49,6 +50,7 @@ const expiryCountdown = byId('expiry-countdown');
 const decisionError = byId('decision-error');
 const rejectButton = byId<HTMLButtonElement>('reject-button');
 const allowOnceButton = byId<HTMLButtonElement>('allow-once-button');
+const allowOnceLabel = byId<HTMLSpanElement>('allow-once-label');
 const allowSessionButton = byId<HTMLButtonElement>('allow-session-button');
 const allowTimedButton = byId<HTMLButtonElement>('allow-timed-button');
 const liveRegion = byId('confirm-live');
@@ -70,11 +72,18 @@ function durationLabel(minutes: TimedGrantMinutes): string {
   return `${minutes} minutes`;
 }
 
-function updateTimedGrantLabel(minutes: TimedGrantMinutes): void {
+function shortDurationLabel(minutes: TimedGrantMinutes): string {
+  if (minutes === 60) return '1h';
+  if (minutes > 60) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+function updateTimedDecryptionLabel(minutes: TimedGrantMinutes): void {
   const duration = durationLabel(minutes);
-  setAccessKeyLabel(allowTimedButton, `Timed: ${duration}`, 't');
-  allowTimedButton.setAttribute('aria-label', `Allow this key for ${duration}`);
-  allowTimedButton.title = `Allow this key for ${duration}: skip further prompts unless you lock, revoke, or restart sooner.`;
+  const shortDuration = shortDurationLabel(minutes);
+  setAccessKeyLabel(allowTimedButton, `Timed: ${shortDuration}`, 't');
+  allowTimedButton.setAttribute('aria-label', `Decrypt this key for ${duration}`);
+  allowTimedButton.title = `Decrypt this key and keep it decrypted for ${duration}. Future signatures still ask for approval but not the password.`;
 }
 
 async function confirmRpc<T>(request: RpcRequest): Promise<T> {
@@ -130,7 +139,7 @@ function clearReadError(): void {
 
 function updateReadUi(): void {
   const view = currentView;
-  const show = Boolean(view && view.passphraseProtected && keepassAvailable);
+  const show = Boolean(view && view.passphraseProtected && !view.keyPasswordCached && keepassAvailable);
   keyPasswordRead.hidden = !show;
   const busy = fillStage !== null;
   keyPasswordRead.disabled = busy || decisionPending;
@@ -273,7 +282,7 @@ function renderActive(view: ConfirmView): void {
   sigAlgorithm.textContent = view.algorithm;
   if (view.hostFingerprint) {
     hostRow.hidden = false;
-    hostLabel.textContent = view.hostLabel?.trim() || 'Unrecognized host';
+    hostLabel.textContent = destinationDisplayLabel(view.hostLabel, view.hostFingerprint);
     hostFingerprint.textContent = view.hostFingerprint;
   } else {
     hostRow.hidden = true;
@@ -281,27 +290,40 @@ function renderActive(view: ConfirmView): void {
     hostFingerprint.textContent = '';
   }
   forwardingNotice.hidden = !view.isForwarding;
-  keyPasswordField.hidden = !view.passphraseProtected;
-  if (!view.passphraseProtected || isNewRequest) keyPasswordInput.value = '';
+  const needsPassword = view.passphraseProtected && !view.keyPasswordCached;
+  keyPasswordField.hidden = !needsPassword;
+  if (!needsPassword || isNewRequest) keyPasswordInput.value = '';
   queueLabel.hidden = view.queueLength <= 1;
   queueLabel.textContent = view.queueLength > 1
     ? `1 of ${view.queueLength} waiting`
     : '';
 
+  // The timed/session choices control how long this password-protected key
+  // stays decrypted. They are only offered when a password is needed now.
+  allowSessionButton.hidden = !needsPassword;
+  allowTimedButton.hidden = !needsPassword;
+  allowOnceLabel.textContent = needsPassword ? 'Decrypt once' : 'Allow once';
+  allowOnceButton.title = needsPassword
+    ? 'Decrypt this key for this signature only (Enter)'
+    : 'Allow this signature once (Enter)';
+  allowOnceButton.setAttribute(
+    'aria-label',
+    needsPassword ? 'Decrypt this key and sign once' : 'Allow this signature once',
+  );
+  updateTimedDecryptionLabel(
+    isTimedGrantMinutes(view.timedDecryptionMinutes)
+      ? view.timedDecryptionMinutes
+      : DEFAULT_TIMED_GRANT_MINUTES,
+  );
   setButtonsDisabled(decisionPending);
   decisionError.hidden = true;
   decisionError.textContent = '';
-  updateTimedGrantLabel(
-    isTimedGrantMinutes(view.timedGrantMinutes)
-      ? view.timedGrantMinutes
-      : DEFAULT_TIMED_GRANT_MINUTES,
-  );
   updateReadUi();
 
   if (isNewRequest) {
-    // Password-protected keys start in the password field; every other
-    // request starts on the blue primary action.
-    if (view.passphraseProtected) keyPasswordInput.focus();
+    // Password-protected keys start in the password field unless the key is
+    // already decrypted for a timer or the session.
+    if (needsPassword) keyPasswordInput.focus();
     else allowOnceButton.focus();
   }
   updateCountdown();
@@ -337,12 +359,13 @@ function updateCountdown(): void {
   }
 }
 
-async function decide(decision: ConfirmDecision, grantDurationMinutes?: TimedGrantMinutes): Promise<void> {
+async function decide(decision: ConfirmDecision, durationMinutes?: TimedGrantMinutes): Promise<void> {
   const view = currentView;
   if (!view || decisionPending) return;
   cancelKeyPasswordFill();
+  const needsPassword = view.passphraseProtected && !view.keyPasswordCached;
   let keyPassword: string | undefined;
-  if (decision !== 'reject' && view.passphraseProtected) {
+  if (decision !== 'reject' && needsPassword) {
     keyPassword = keyPasswordInput.value;
     if (!keyPassword) {
       decisionError.textContent = 'Enter the key password to sign with this key.';
@@ -358,16 +381,20 @@ async function decide(decision: ConfirmDecision, grantDurationMinutes?: TimedGra
   decisionError.textContent = '';
   liveRegion.textContent = decision === 'reject'
     ? 'Rejecting the signing request.'
-    : decision === 'allow-timed' && grantDurationMinutes !== undefined
-      ? `Approving the signing request and allowing this key for ${durationLabel(grantDurationMinutes)}.`
-      : 'Approving the signing request.';
+    : decision === 'allow-session'
+      ? 'Decrypting this key for this session and signing the request.'
+      : decision === 'allow-timed' && durationMinutes !== undefined
+        ? `Decrypting this key for ${durationLabel(durationMinutes)} and signing the request.`
+        : needsPassword
+          ? 'Decrypting this key for this signature and signing the request.'
+          : 'Signing the request.';
   try {
     await confirmRpc<null>({
       type: 'confirm:decide',
       requestId: view.requestId,
       decision,
       ...(keyPassword !== undefined ? { keyPassword } : {}),
-      ...(grantDurationMinutes !== undefined ? { grantDurationMinutes } : {}),
+      ...(durationMinutes !== undefined ? { durationMinutes } : {}),
     });
     // The password is transient and cleared as soon as the decision returns.
     keyPasswordInput.value = '';
@@ -390,7 +417,7 @@ async function decide(decision: ConfirmDecision, grantDurationMinutes?: TimedGra
       }
       decisionError.textContent = message;
       decisionError.hidden = false;
-      if (view.passphraseProtected && decision !== 'reject') keyPasswordInput.focus();
+      if (currentView?.passphraseProtected && !currentView.keyPasswordCached && decision !== 'reject') keyPasswordInput.focus();
     }
   }
 }
@@ -404,7 +431,7 @@ rejectButton.addEventListener('click', () => void decide('reject'));
 allowOnceButton.addEventListener('click', () => void decide('allow-once'));
 allowSessionButton.addEventListener('click', () => void decide('allow-session'));
 allowTimedButton.addEventListener('click', () => {
-  const minutes = currentView?.timedGrantMinutes;
+  const minutes = currentView?.timedDecryptionMinutes;
   if (!isTimedGrantMinutes(minutes)) return;
   void decide('allow-timed', minutes);
 });

@@ -142,12 +142,26 @@ export interface PublicKeyInfo {
   passphraseProtected: boolean;
 }
 
-export interface SessionGrantInfo {
+export interface DecryptedKeyInfo {
   keyId: string;
   keyName: string;
-  grantedAt: number;
-  // Wall-clock expiry for display. Null means the grant lasts until lock,
-  // revoke, or restart. Enforcement uses a monotonic deadline in the worker.
+  decryptedAt: number;
+  // Wall-clock expiry for display. Null means the key stays decrypted until
+  // lock, revoke, or restart. Enforcement uses a monotonic deadline in the
+  // worker.
+  expiresAt: number | null;
+}
+
+export type DestinationSelectionMode = 'session' | 'timed';
+
+export interface DestinationSelectionView {
+  fingerprint: string;
+  keyType: string;
+  label: string | null;
+  mode: DestinationSelectionMode;
+  keyIds: string[];
+  keyNames: string[];
+  startedAt: number;
   expiresAt: number | null;
 }
 
@@ -159,14 +173,6 @@ export interface PrivateKeyExportAuthorization {
 export interface PrivateKeyExportResult {
   keyText: string;
   encrypted: boolean;
-}
-
-export interface HostMappingView {
-  fingerprint: string;
-  keyType: string;
-  label: string | null;
-  keyIds: string[];
-  keyNames: string[];
 }
 
 export interface AgentStatus {
@@ -194,9 +200,9 @@ export interface UiState {
   vault: VaultState;
   agent: AgentStatus;
   keys: PublicKeyInfo[];
-  sessionGrants: SessionGrantInfo[];
+  decryptedKeys: DecryptedKeyInfo[];
   settings: AgentSettings;
-  hostMappings: HostMappingView[];
+  destinationSelections: DestinationSelectionView[];
   keepassHelper: KeepassHelperSettings;
   autoLockEnabled: boolean;
   sshAgentSocketPath: string;
@@ -219,10 +225,15 @@ export interface ConfirmView {
   hostLabel: string | null;
   isForwarding: boolean;
   passphraseProtected: boolean;
+  keyPasswordCached: boolean;
   keepassHelperId: string | null;
-  timedGrantMinutes: TimedGrantMinutes;
+  timedDecryptionMinutes: TimedGrantMinutes;
 }
 
+// "allow-session" and "allow-timed" control how long a password-protected key
+// stays decrypted after this signing request. The decrypted key signs without
+// a confirmation window when the connection is picker-authorized or an active
+// destination selection covers it.
 export type ConfirmDecision = 'allow-once' | 'allow-session' | 'allow-timed' | 'reject';
 
 export interface SelectionCandidate {
@@ -232,7 +243,10 @@ export interface SelectionCandidate {
   fingerprint: string;
   createdAt: number;
   rsaBits?: number;
+  passphraseProtected: boolean;
 }
+
+export type SelectionAction = 'send-once' | 'send-session' | 'send-timed';
 
 export interface SelectionView {
   requestId: string;
@@ -241,12 +255,11 @@ export interface SelectionView {
   hostKeyType: string | null;
   isForwarding: boolean;
   unbound: boolean;
-  firstContact: boolean;
   warning: string | null;
   candidates: SelectionCandidate[];
   selectedIds: string[];
-  rememberDefault: boolean;
   expiresAt: number;
+  selectionTimedMinutes: TimedGrantMinutes;
 }
 
 export type RpcRequest =
@@ -262,11 +275,10 @@ export type RpcRequest =
   | { type: 'key:authorize-export'; id: string; masterPassword: string; keyPassword?: string }
   | { type: 'key:confirm-export'; token: string }
   | { type: 'key:cancel-export'; token: string }
-  | { type: 'ui:revoke-session-grants' }
+  | { type: 'ui:revoke-decrypted-keys' }
+  | { type: 'ui:remove-destination-selection'; fingerprint: string }
   | { type: 'ui:reconnect' }
   | { type: 'ui:update-settings'; settings: Partial<AgentSettings> }
-  | { type: 'ui:update-host'; fingerprint: string; label: string }
-  | { type: 'ui:remove-host'; fingerprint: string }
   | { type: 'ui:update-keepass-settings'; extensionId: string | null }
   | { type: 'ui:update-auto-lock'; enabled: boolean }
   | { type: 'ui:update-agent-socket-path'; path: string }
@@ -274,9 +286,15 @@ export type RpcRequest =
   | { type: 'backup:export'; masterPassword: string }
   | { type: 'backup:import'; password: string; fileText: string }
   | { type: 'confirm:get-state' }
-  | { type: 'confirm:decide'; requestId: string; decision: ConfirmDecision; keyPassword?: string; grantDurationMinutes?: TimedGrantMinutes }
+  | { type: 'confirm:decide'; requestId: string; decision: ConfirmDecision; keyPassword?: string; durationMinutes?: TimedGrantMinutes }
   | { type: 'select:get-state'; requestId: string }
-  | { type: 'select:decide'; requestId: string; keyIds: string[]; remember: boolean };
+  | {
+    type: 'select:decide';
+    requestId: string;
+    keyIds: string[];
+    action: SelectionAction;
+    durationMinutes?: TimedGrantMinutes;
+  };
 
 export interface RpcError {
   code: string;

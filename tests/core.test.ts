@@ -440,7 +440,8 @@ test('master password minimum is 8 and changing rekeys all private-key formats',
     alwaysConfirmSelection: false,
     allowForwarding: true,
     unboundPolicy: 'offer-all' as const,
-    timedGrantMinutes: 15 as const,
+    selectionTimedMinutes: 15 as const,
+    decryptionTimedMinutes: 15 as const,
   };
   const vault = validateVaultRecord({ ...record, keys, hostMappings, settings });
   const before = JSON.stringify(vault);
@@ -770,7 +771,8 @@ test('vault payload defaults and validates destination mappings and settings', (
     alwaysConfirmSelection: true,
     allowForwarding: false,
     unboundPolicy: 'ask',
-    timedGrantMinutes: 15,
+    selectionTimedMinutes: 15,
+    decryptionTimedMinutes: 15,
   });
 
   const withMapping = {
@@ -786,7 +788,8 @@ test('vault payload defaults and validates destination mappings and settings', (
     alwaysConfirmSelection: false,
     allowForwarding: true,
     unboundPolicy: 'none',
-    timedGrantMinutes: 60,
+    selectionTimedMinutes: 60,
+    decryptionTimedMinutes: 60,
   });
 
   assert.throws(() => validateVaultPayload({ ...withMapping, hostMappings: 'nope' }), VaultError);
@@ -803,7 +806,8 @@ test('vault payload defaults and validates destination mappings and settings', (
     alwaysConfirmSelection: true,
     allowForwarding: false,
     unboundPolicy: 'ask',
-    timedGrantMinutes: 15,
+    selectionTimedMinutes: 15,
+    decryptionTimedMinutes: 15,
   });
 
   // The new "offer all keys" policy is accepted and persisted.
